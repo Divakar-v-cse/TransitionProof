@@ -1,0 +1,27 @@
+# Runtime dependencies for the TransitionProof backend.
+# Install: python -m pip install -r requirements.txt
+#
+# Version ranges (not exact pins) keep the project easy to set up while
+# still preventing a silent major-version breaking change.
+
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.30,<1.0
+SQLAlchemy>=2.0,<3.0
+alembic>=1.13,<2.0
+pydantic>=2.7,<3.0
+pydantic-settings>=2.3,<3.0
+
+# Used by Phase 4 (authentication) and Phase 6 (file uploads).
+python-multipart>=0.0.9,<1.0
+
+# Password hashing. Argon2id is the current OWASP recommendation: memory-hard, so
+# GPU/ASIC cracking is far more expensive than against bcrypt or SHA-family hashes.
+# `argon2-cffi` is the maintained Python binding. passlib+bcrypt was removed: this
+# project standardises on one hashing algorithm, not two.
+argon2-cffi>=23.1,<26.0
+
+# EmailStr validation in Pydantic (syntax + IDN handling, without a regex guess).
+email-validator>=2.1,<3.0
+
+# JWT creation/validation.
+PyJWT>=2.8,<3.0

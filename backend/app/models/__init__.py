@@ -1,0 +1,21 @@
+"""SQLAlchemy models - the database tables.
+
+Every model must be imported here. `Base.metadata` only knows about classes that
+have actually been imported, so a missing import means:
+  * `create_all()` silently skips the table, and
+  * Alembic autogenerate produces a migration that DELETES it.
+
+That failure mode is confusing, so the import list is kept explicit and short.
+
+KANNADA: ಯಾವ model ಅನ್ನು ಇಲ್ಲಿ import ಮಾಡಿಲ್ಲವೋ, ಅದು database ಗೆ ಗೊತ್ತೇ ಆಗುವುದಿಲ್ಲ.
+ಆಗ `create_all()` ಆ table ಅನ್ನು ಬಿಟ್ಟುಬಿಡುತ್ತದೆ, ಮತ್ತು Alembic ಅದನ್ನು "ಹೆಚ್ಚುವರಿ"
+ಎಂದು ಭಾವಿಸಿ ಅಳಿಸುವ migration ಬರೆಯಬಹುದು.
+"""
+
+from app.models.evidence import Evidence
+from app.models.project import MigrationProject
+from app.models.project_member import ProjectMember
+from app.models.revoked_token import RevokedToken
+from app.models.user import User
+
+__all__ = ["Evidence", "MigrationProject", "ProjectMember", "RevokedToken", "User"]

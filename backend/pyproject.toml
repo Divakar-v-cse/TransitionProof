@@ -1,0 +1,18 @@
+# Tool configuration for the backend.
+# Keeping it here (instead of a dozen CLI flags) means every developer and CI run
+# applies the same rules.
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+# Generated migration files are Alembic's output, not hand-written code.
+exclude = [".venv", "migrations/versions"]
+
+[tool.ruff.lint]
+ignore = [
+    # B008: "function call in argument default". FastAPI dependency injection is
+    # *defined* as `db: Session = Depends(get_db)`; the call happens once per
+    # request, not once at import. Suppressing it here is the documented approach.
+    "B008",
+]

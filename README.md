@@ -1,0 +1,286 @@
+# TransitionProof
+
+**Evidence-based infrastructure migration verification and readiness platform.**
+
+> "Is this migrated infrastructure ready for production, and what evidence proves it?"
+
+TransitionProof is a full-stack platform that lets engineering teams create an
+infrastructure migration project (for example on-premises Linux to AWS EC2),
+upload the evidence produced during that migration, run automated verification
+checks against it, detect configuration drift, surface risks, and produce an
+audit-ready readiness assessment.
+
+**Current status: Phase 6 complete** - evidence upload with three-layer file validation,
+SHA-256 provenance, a storage abstraction that S3 can implement later, and download/update/
+delete under the same role + project permissions as Phase 5. The verification engine and the
+UI come in later phases (see `docs/ROADMAP.md`).
+
+---
+
+## Architecture at a glance
+
+```
+                    +-------------------------------+
+   Browser  ----->  |  React + Vite + TypeScript    |   port 5173 (dev)
+                    |  Tailwind CSS + Recharts      |
+                    +---------------+---------------+
+                                    |  JSON over HTTPS  /api/v1
+                                    v
+                    +-------------------------------+
+                    |  FastAPI (Python)             |   port 8000 (dev)
+                    |  routers -> services          |
+                    |  verification engine          |
+                    |  reports (PDF / CSV)          |
+                    +---------------+---------------+
+                                    |  SQLAlchemy ORM
+                                    v
+                    +-------------------------------+
+                    |  SQLite (dev)                 |
+                    |  PostgreSQL (production-ready)|
+                    +-------------------------------+
+
+  Evidence files: uploaded to a private storage folder now,
+  S3 in the AWS deployment (Phase 15). Files are never executed.
+```
+
+Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+Learning guide for Phase 1: [docs/PHASE-1-GUIDE.md](docs/PHASE-1-GUIDE.md)
+
+---
+
+## Repository layout
+
+```
+transitionproof/
+|-- backend/                 FastAPI application
+|   |-- app/
+|   |   |-- api/v1/          HTTP routers (thin controllers)
+|   |   |-- core/            config + logging  (built in Phase 1)
+|   |   |-- db/              engine, session, base model
+|   |   |-- models/          SQLAlchemy tables
+|   |   |-- schemas/         Pydantic request/response models
+|   |   |-- services/        business logic
+|   |   |-- verification/    checks, drift, risks, readiness
+|   |   `-- reports/         PDF + CSV generation
+|   |-- storage/             evidence files (git-ignored, never served as static)
+|   |   `-- evidence/<project_id>/<uuid><ext>
+|   |-- tests/               Pytest suite
+|   |-- check_setup.py       Phase 1 self-check
+|   |-- requirements.txt     runtime dependencies
+|   `-- requirements-dev.txt runtime + test/lint dependencies
+|-- frontend/                React + Vite + TypeScript (Phase 11)
+|-- infra/terraform/         AWS infrastructure as code (Phase 15)
+|-- scripts/                 Windows PowerShell helper scripts
+|-- docs/                    architecture, phase guides, decisions
+|-- .env.example             environment variable template
+`-- .gitignore
+```
+
+---
+
+## Quick start (Windows PowerShell)
+
+```powershell
+# 1. Go to the project folder
+cd transitionproof
+
+# 2. Check that Python, Node, npm and git are installed
+powershell -ExecutionPolicy Bypass -File .\scripts\check-env.ps1
+
+# 3. Create the virtual environment, install dependencies, create .env
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-backend.ps1
+
+# 4. Activate the environment for interactive work
+.\backend\.venv\Scripts\Activate.ps1
+
+# 5. Re-run the self-check any time
+cd backend
+python check_setup.py
+```
+
+Expected result of step 5: every line starts with `[PASS]` and the script ends
+with `Environment is ready for Phase 2.`
+
+### Run the API (Phase 2)
+
+```powershell
+# from the project root, in its own terminal
+powershell -ExecutionPolicy Bypass -File .\scripts\run-backend.ps1
+
+# then open
+#   http://127.0.0.1:8000/docs     Swagger UI
+#   http://127.0.0.1:8000/health   health probe
+
+# tests
+cd backend; python -m pytest -q
+```
+
+Current endpoints:
+
+| Method | Path | Auth | Purpose |
+|--------|------|------|---------|
+| GET | `/` | - | Service card |
+| GET | `/health` | - | Infrastructure probe (503 when degraded) |
+| GET | `/api/v1/info` | - | API metadata |
+| GET | `/api/v1/health` | - | Health with `include_details` |
+| POST | `/api/v1/auth/register` | - | Register (201); first account becomes ADMIN |
+| POST | `/api/v1/auth/login` | - | Exchange email + password for a JWT |
+| POST | `/api/v1/auth/logout` | bearer | Revoke this token (204) |
+| GET | `/api/v1/auth/me` | bearer | Current user |
+| GET | `/api/v1/users` | ADMIN | List/search users |
+| PATCH | `/api/v1/users/{id}` | ADMIN | Change role or active flag |
+| POST | `/api/v1/projects` | ENGINEER | Create project (201); caller becomes owner |
+| GET | `/api/v1/projects` | any role | List visible projects, filter, paginate |
+| GET | `/api/v1/projects/{id}` | any role | Read one (404 if not visible) |
+| PUT | `/api/v1/projects/{id}` | ENGINEER (owner/member) | Partial update; status must follow the lifecycle |
+| DELETE | `/api/v1/projects/{id}` | ADMIN | Delete (204) |
+| GET | `/api/v1/projects/{id}/members` | visible | List access grants |
+| POST | `/api/v1/projects/{id}/members` | ADMIN | Grant a user access (201) |
+| DELETE | `/api/v1/projects/{id}/members/{user_id}` | ADMIN | Revoke access (204) |
+| POST | `/api/v1/projects/{id}/evidence` | ENGINEER (owner/member) | Upload evidence (201, multipart) |
+| GET | `/api/v1/projects/{id}/evidence` | visible | List evidence, `limit`/`offset`/`category` |
+| GET | `/api/v1/evidence/{id}` | visible via project | Evidence metadata (404 if not visible) |
+| GET | `/api/v1/evidence/{id}/download` | visible via project | Stream the file as an attachment |
+| PUT | `/api/v1/evidence/{id}` | ADMIN, or uploader | Change `category`/`description` only |
+| DELETE | `/api/v1/evidence/{id}` | ADMIN | Delete record, then bytes (204) |
+
+All errors return one envelope: `{"error": {"code", "message", "details", "request_id", "timestamp"}}`.
+
+### Authentication (Phase 4)
+
+```powershell
+# register (the first account in an empty database becomes ADMIN)
+$body = @{ username="priya.engineer"; email="priya@example.com"
+           password="correct-horse-battery"
+           password_confirm="correct-horse-battery" } | ConvertTo-Json
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/auth/register -Method Post `
+  -Body $body -ContentType "application/json"
+
+# login, then call a protected endpoint
+$token = (Invoke-RestMethod http://127.0.0.1:8000/api/v1/auth/login -Method Post `
+  -Body (@{email="priya@example.com"; password="correct-horse-battery"} | ConvertTo-Json) `
+  -ContentType "application/json").access_token
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/projects -Headers @{ Authorization = "Bearer $token" }
+```
+
+Roles: **ADMIN** (user management + all project operations), **ENGINEER** (create and
+update projects), **VIEWER** (read-only). Enforced in the backend on every request;
+the role is re-read from the database, so changes apply immediately.
+
+### Projects, ownership and lifecycle (Phase 5)
+
+A project has exactly one **owner** (the creator; transferable by an admin only) and any
+number of **members** (access grants an admin manages). Effective permission is the
+intersection of the global role and project access, so an engineer cannot touch another
+engineer's project and a viewer who is granted access stays read-only.
+
+| Action | VIEWER | ENGINEER | ADMIN |
+|--------|:------:|:--------:|:-----:|
+| see | assigned only | owned + assigned | all |
+| create | - | yes | yes |
+| update | - | owned + assigned | any |
+| delete | - | - | yes |
+| change owner / manage access | - | - | yes |
+| set status `completed` | - | - | yes |
+
+Status follows a validated lifecycle - `draft → in_progress → under_verification →
+completed`, with `blocked` reachable from the working states. Skipping verification is a
+`409`, reopening a completed project is a `409`, and every response carries
+`allowed_transitions` so a client never has to guess. A project you may not see returns
+`404`, not `403`.
+
+### Evidence upload and storage (Phase 6)
+
+An evidence file belongs to one project and names the user who uploaded it. Ten categories:
+`source_infrastructure`, `target_infrastructure`, `network_configuration`,
+`security_configuration`, `database_migration`, `application_migration`, `performance_test`,
+`backup_and_recovery`, `validation_report`, `other`.
+
+| Rule | Value |
+|------|-------|
+| Accepted types | PDF, PNG, JPG, JPEG, TXT, CSV, JSON, ZIP |
+| Maximum size | 10 MB (`MAX_UPLOAD_SIZE_MB`), enforced while streaming, not after |
+| Validation | extension allow-list + declared MIME consistency + **real signature bytes**; ZIP members and expansion size; JSON must parse |
+| Refused always | `.exe .dll .msi .scr .com .bat .cmd .ps1 .vbs .js .jar .sh .bin .py .rb .php .pl` (and the same list plus `.html/.htm/.svg` inside a ZIP) |
+| Storage | `STORAGE_DIR` (default `backend/storage`), file named `<uuid><ext>`, outside any served directory |
+| Provenance | SHA-256 of the stored bytes; `UNIQUE(project_id, checksum)` refuses re-uploads |
+| API exposure | `storage_key` is never returned; downloads go through `/evidence/{id}/download` |
+| Execution | never. Files are read as bytes/JSON only - no `eval`, no shell, no `subprocess` |
+
+Upload from PowerShell (`-Form` sends `application/octet-stream`, which is treated as
+"type unspecified" - the signature check decides):
+
+```powershell
+$token = (Invoke-RestMethod http://127.0.0.1:8000/api/v1/auth/login -Method Post `
+  -Body (@{email="admin@example.com"; password="correct-horse-battery"} | ConvertTo-Json) `
+  -ContentType "application/json").access_token
+
+Invoke-WebRequest http://127.0.0.1:8000/api/v1/projects/1/evidence -Method Post `
+  -Headers @{ Authorization = "Bearer $token" } `
+  -Form @{ file = Get-Item .\inventory.pdf; category = "source_infrastructure" } `
+  -SkipHttpErrorCheck | Select-Object StatusCode, Content
+```
+
+Storage is behind a four-method interface (`save`, `iter_chunks`, `exists`, `delete`) with no
+filesystem types in it, so an S3 backend is additive (`docs/DECISIONS.md` ADR-016).
+
+Sessions are stateless JWTs (HS256, 60-minute default). `POST /auth/logout` records
+the token's `jti` in `revoked_tokens`, so revocation takes effect on the next request;
+it does not sign out other devices. `SECRET_KEY` comes from the environment and is
+required in production - see `docs/PHASE-4-GUIDE.md` section 6.
+
+### Database (Phase 3)
+
+```powershell
+cd backend
+alembic upgrade head     # apply migrations
+alembic current          # which revision is live
+alembic check            # models vs database drift
+```
+
+`AUTO_CREATE_TABLES=true` (development) creates missing tables at startup.
+In production set it to `false` and run `alembic upgrade head` in the deploy step.
+
+---
+
+## Requirements
+
+| Tool | Version used | Why |
+|------|--------------|-----|
+| Python | 3.11+ (3.12 test) | Backend runtime |
+| Node.js | 20+ (22 test) | Frontend build tooling |
+| npm | 10+ | Frontend packages |
+| Git | 2.40+ | Version control |
+| Docker Desktop | optional until Phase 14 | Containers |
+
+---
+
+## Security rules this project follows
+
+1. No secret is ever committed. `.env` is git-ignored; `.env.example` holds placeholders.
+   Startup refuses the placeholder `SECRET_KEY` when `ENVIRONMENT=production`.
+2. Passwords are stored only as Argon2id hashes; no plaintext column exists and no
+   response schema declares a hash field.
+3. Uploaded evidence is stored under generated names and **never executed**.
+4. Every API call is authorised by role (Admin / Engineer / Viewer) and project membership.
+5. Missing evidence can never produce a `PASS` result.
+6. A high readiness score cannot override a failed critical check.
+7. Readiness is an **internal assessment**, not a certification of production safety.
+
+---
+
+## Documentation
+
+| Document | Contents |
+|----------|----------|
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, layers, data flow, design decisions |
+| [docs/PHASE-1-GUIDE.md](docs/PHASE-1-GUIDE.md) | Beginner walkthrough, Kannada notes, exercises, interview Q&A |
+| [docs/PHASE-2-GUIDE.md](docs/PHASE-2-GUIDE.md) | FastAPI, routers, errors, testing |
+| [docs/PHASE-3-GUIDE.md](docs/PHASE-3-GUIDE.md) | Database, ORM, Alembic, migrations |
+| [docs/PHASE-4-GUIDE.md](docs/PHASE-4-GUIDE.md) | Hashing, JWT, revocation, RBAC, Windows secrets |
+| [docs/PHASE-5-GUIDE.md](docs/PHASE-5-GUIDE.md) | Ownership, membership, state machine, data migration |
+| [docs/PHASE-5-VERIFICATION.md](docs/PHASE-5-VERIFICATION.md) | Live API run and the bug it found |
+| [docs/PHASE-6-GUIDE.md](docs/PHASE-6-GUIDE.md) | File upload, validation, storage abstraction, S3 path, interview Q&A |
+| [docs/PHASE-6-VERIFICATION.md](docs/PHASE-6-VERIFICATION.md) | Two live runs: permission matrix and PowerShell uploads |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | The 15 phases and their deliverables |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Architecture decision log (why, not just what) |

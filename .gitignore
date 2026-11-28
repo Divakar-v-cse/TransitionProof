@@ -1,0 +1,61 @@
+# ---------------------------------------------------------------
+# TransitionProof - files that must NEVER be committed to Git
+# ---------------------------------------------------------------
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+coverage.xml
+
+# Local database and uploaded evidence files
+*.db
+*.sqlite3
+backend/storage/
+backend/reports_out/
+
+# Node / React
+node_modules/
+dist/
+dist-ssr/
+.vite/
+npm-debug.log*
+
+# Logs
+logs/
+*.log
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+terraform.tfvars
+
+# Docker
+*.pid
+
+# Local verification scratch (Phase 6 live runs)
+.verify6/
+*.bak
