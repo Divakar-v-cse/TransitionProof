@@ -1,0 +1,2542 @@
+# TransitionProof — Complete Project Guide
+
+**Phases 1–6 · audit, code walkthrough, English + Kannada lessons, Windows commands, interview bank**
+
+Repository: <https://github.com/Divakar-v-cse/TransitionProof>
+Audit date: 2026-11-28 · Commit audited: `2677c0d`
+
+> Every fact in this guide was read from the repository or produced by a command that was
+> actually executed. Where something does not exist, it says so. There is no invented code,
+> no invented test result, and no invented percentage.
+
+---
+
+## 0. How to read this guide
+
+| Part | What it answers |
+|------|-----------------|
+| 1 | What is this project, and what is its architecture? |
+| 2 | Phase-by-phase audit: objective, features, backend, database, API, security, files, code, commands, errors, exercises |
+| 3 | What is actually in the folder, today |
+| 4 | Line-by-line explanation of the important files |
+| 5 | 18 concepts, each in English → Kannada → real code → real-world example |
+| 6 | One continuous Windows PowerShell runbook (clone → push) |
+| 7 | 100 interview questions with answers |
+| 8 | Testing evidence |
+| 9 | What is not built (and is not pretended) |
+
+### Status vocabulary used in the audit
+
+| Status | Meaning |
+|--------|---------|
+| **COMPLETED AND VERIFIED** | Code exists **and** at least one executed test or command proves it works |
+| **IMPLEMENTED BUT NOT TESTED** | Code exists, nothing proves it works |
+| **PARTIALLY IMPLEMENTED** | Some of the promised behaviour exists, some does not |
+| **NOT IMPLEMENTED** | No code |
+| **BLOCKED** | Cannot proceed without something outside the code (credentials, approval, external service) |
+
+A file existing is never enough for "completed".
+
+### Verified environment
+
+```
+python 3.12.2 · fastapi 0.165.0 · sqlalchemy 2.1.9 · pydantic 2.14.4 · alembic 1.20.1
+database: SQLite (dev) · PostgreSQL-ready via one setting
+```
+
+### Verified state at audit time
+
+```
+209 tests collected · 209 passed in 57.83s · 0 failed · 0 skipped
+ruff check .          -> All checks passed!
+alembic check         -> No new upgrade operations detected.
+alembic current       -> dc4239208469 (head)
+python check_setup.py -> No blocking problems. 0 warning(s). Environment is ready for Phase 2.
+```
+
+---
+
+## 1. The project
+
+**TransitionProof** answers one question: *"Is this migrated infrastructure ready for
+production, and what evidence proves it?"*
+
+A team creates a migration project (e.g. on-prem Linux → AWS EC2), uploads the artefacts the
+migration produced, and later phases will run verification checks against those artefacts and
+produce an audit-ready readiness assessment. The product's governing rule is evidence-first:
+**missing evidence is `NOT_VERIFIED`, never `PASS`**, and a high score can never override a
+failed critical check.
+
+### Architecture
+
+```
+Browser (React + Vite + TS — NOT BUILT YET, Phase 11)
+   |  HTTPS, JSON + multipart, /api/v1
+   v
+FastAPI  app/main.py
+   |-- api/probes.py            GET / , GET /health
+   |-- api/v1/router.py         /api/v1/*  (auth, users, projects, evidence, system)
+   |      routers: thin controllers, role dependencies, no business logic
+   |-- core/  config, logging, errors, middleware, security, deps, enums, time
+   |-- services/  users, tokens, projects, evidence, file_validation, storage, health
+   |      owns permissions, transactions, the upload pipeline
+   |-- models/  user, migration_project, project_member, evidence, revoked_token
+   v
+SQLAlchemy 2.0  ->  SQLite file (dev)   |  PostgreSQL (one setting away)
+   ^
+   |  Alembic: 4 migrations, current head dc4239208469
+   |
+StorageBackend (protocol)  ->  LocalFileStorage  ->  backend/storage/evidence/<project_id>/<uuid><ext>
+                               (S3 implementable without touching services)
+```
+
+Dependency direction is strictly inward: `router → service → model`. A router may import
+schemas and services; it never reaches into ORM details for logic.
+
+---
+
+## 2. Phase-by-phase audit
+
+Each phase uses the same 14 subsections, so you can jump to the one you need.
+
+---
+
+## Phase 1 — Architecture and environment setup
+
+### 1. Objective
+A repository that can be cloned and verified on a new machine: strict frontend/backend
+separation, every setting from the environment, logging, a single database URL, and one command
+that proves the environment is ready.
+
+### 2. Architecture
+```
+transitionproof/
+  backend/   FastAPI application + tests + migrations
+  frontend/  reserved for Phase 11 (currently README only)
+  infra/     reserved for Phase 15 (currently README only)
+  scripts/   PowerShell helpers: check-env, setup-backend, run-backend
+  docs/      architecture, decisions, phase guides
+  .env.example   committed template
+  .env           local, git-ignored
+```
+
+### 3. Features implemented — all **COMPLETED AND VERIFIED**
+
+| # | Feature | Evidence |
+|---|---------|----------|
+| 1 | Folder structure with documented responsibilities | tree in §3, `README.md` |
+| 2 | Settings from environment, validated at startup (Pydantic Settings) | `app/core/config.py`, `check_setup.py` output |
+| 3 | `.env` ignored, `.env.example` committed, placeholder secret refused in production | `.gitignore`, `check_setup.py` (`SECRET_KEY is a real random value`), `config._reject_unsafe_production_secret` |
+| 4 | Logging to console + rotating file | `app/core/logging.py`, `backend/logs/transitionproof.log` exists |
+| 5 | Single database URL for dev/prod | `settings.database_url`, `db/session.py` |
+| 6 | Documentation set | `README.md`, `docs/ARCHITECTURE.md`, `docs/DECISIONS.md` |
+| 7 | One-command environment self-check | `python check_setup.py` → all `[PASS]`, 0 warnings |
+| 8 | `.gitignore` that actually blocks secrets | `git check-ignore -v .env` → `.gitignore:6` |
+
+### 4. Backend explanation
+There is no endpoint yet in Phase 1 — the deliverable is **configuration discipline**.
+`Settings(BaseSettings)` declares every value once with a safe development default, reads
+`.env` from two locations (project root, then `backend/`), and fails loudly on a bad type.
+`check_setup.py` is a standalone script that imports the same settings object the app uses, so it
+cannot drift from reality.
+
+### 5. Frontend explanation
+`frontend/` contains only `README.md`. **NOT IMPLEMENTED** — no `package.json`, no Vite config,
+no components. Nothing in this guide should be read as implying a UI exists.
+
+### 6. Database explanation
+Phase 1 only centralises the URL (`sqlite:///./transitionproof.db`). No table is created yet;
+`AUTO_CREATE_TABLES=true` is a Phase 3 mechanism.
+
+### 7. API explanation
+None yet.
+
+### 8. Authentication and security
+- No secret is committed: `.env` is ignored and `.env.example` holds placeholders.
+- Startup refuses a placeholder `SECRET_KEY` when `ENVIRONMENT=production` — the one
+  configuration mistake that would silently destroy the whole security model.
+
+### 9. Important files
+
+| File | Purpose |
+|------|---------|
+| `backend/app/core/config.py` | every setting, typed, from the environment |
+| `backend/app/core/logging.py` | console + rotating file handler |
+| `backend/check_setup.py` | environment self-check |
+| `.env.example` | the committed template |
+| `.gitignore` | blocks secrets, databases, uploaded evidence, caches |
+
+### 10. Code explanations
+See §4.1 (`config.py`) and §4.13 (`logging.py`). Key idea: settings are read **once** and
+injected, never re-read ad hoc, so a test can override one value with `monkeypatch`.
+
+### 11. PowerShell commands
+
+```powershell
+cd transitionproof
+powershell -ExecutionPolicy Bypass -File .\scripts\check-env.ps1
+powershell -ExecutionPolicy Bypass -File .\scripts\setup-backend.ps1
+cd backend
+.\.venv\Scripts\python.exe check_setup.py
+```
+
+### 12. Expected output
+
+```
+[PASS] Python   3.12.2
+[PASS] Node     ...
+[PASS] .env file found
+[PASS] APP_NAME=TransitionProof
+[PASS] SECRET_KEY is a real random value
+[PASS] Storage directory writable: ...\backend\storage
+--------------------------------------------------------------------
+No blocking problems. 0 warning(s). Environment is ready for Phase 2.
+```
+
+### 13. Common errors
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `[FAIL] .env file not found` | template never copied | `Copy-Item .env.example .env`, then edit |
+| `SECRET_KEY is still the placeholder` | edited nothing | `python -c "import secrets; print(secrets.token_urlsafe(48))"` and paste it |
+| `[FAIL] Database driver` | wrong `DATABASE_URL` scheme | keep `sqlite:///./transitionproof.db` until PostgreSQL |
+| `Execution of scripts is disabled` | PowerShell policy | prefix `powershell -ExecutionPolicy Bypass -File ...`, never change the machine policy |
+
+### 14. Exercises
+1. Change `MAX_UPLOAD_SIZE_MB` to 1, re-run `check_setup.py`, and confirm the byte limit it
+   prints changes. Change it back.
+2. Run `git check-ignore -v .env .env.example` and explain why one line is printed and not two.
+3. Break the config on purpose (`DEBUG=maybe`), start the app, and read the validation error.
+
+---
+
+## Phase 2 — FastAPI backend
+
+### 1. Objective
+A running API with health probes, a versioned router, and **one** error envelope that every
+failure passes through.
+
+### 2. Architecture
+```
+app/main.py            app factory, middleware, exception handlers, lifespan
+app/api/probes.py      /            /health          (used by load balancers)
+app/api/v1/router.py   /api/v1       includes auth, users, projects, evidence, system
+app/core/errors.py     AppError family + handlers
+app/core/middleware.py request id, timing, access log
+app/schemas/common.py  ErrorBody, ErrorResponse
+```
+
+### 3. Features implemented — all **COMPLETED AND VERIFIED**
+
+| # | Feature | Endpoint / file | Tests |
+|---|---------|-----------------|-------|
+| 1 | App factory + lifespan (engine dispose, directory creation) | `main.py` | `test_api_v1.py` |
+| 2 | Service card | `GET /` | `test_probes.py` |
+| 3 | Infrastructure probe, 503 when degraded | `GET /health` | `test_probes.py` |
+| 4 | API metadata | `GET /api/v1/info` | `test_api_v1.py` |
+| 5 | Health with details | `GET /api/v1/health` | `test_api_v1.py` |
+| 6 | Unified error envelope `{error:{code,message,details,request_id,timestamp}}` | `core/errors.py` | `test_errors.py` (8) |
+| 7 | Request-id middleware + access log | `core/middleware.py` | `test_errors.py` |
+| 8 | OpenAPI metadata, tags, `/docs` | `main.py` | `test_docs.py` (4) |
+| 9 | 404/405/422 mapped to the same envelope | handlers | `test_errors.py` |
+
+### 4. Backend explanation
+`main.py` builds the app, adds CORS and the request-id middleware, registers exception handlers,
+and exposes two probe endpoints **outside** `/api/v1` — a load balancer must still find them
+after an API version bump. `AppError` is the base of every deliberate failure: a service raises
+`NotFoundError(...)` and the handler turns it into the envelope with the right status code.
+Unhandled exceptions become a generic 500 with a `request_id`; the detail stays in the log.
+
+### 5. Frontend explanation
+**NOT IMPLEMENTED.** No client consumes these endpoints yet.
+
+### 6. Database explanation
+The probe touches the database (`SELECT 1`) so "healthy" means "can serve a request", not
+"the process is alive".
+
+### 7. API explanation
+
+| Method | Path | Auth | Returns |
+|--------|------|------|---------|
+| GET | `/` | - | service card |
+| GET | `/health` | - | 200 ok / 503 degraded, per-check detail |
+| GET | `/api/v1/info` | - | name, version, environment, prefix |
+| GET | `/api/v1/health` | - | health with `include_details` |
+
+### 8. Authentication and security
+Nothing is protected yet. What matters: the error envelope never leaks a stack trace, and the
+`request_id` is echoed to the client so a support ticket maps to one log line.
+
+### 9. Important files
+`app/main.py`, `app/api/probes.py`, `app/core/errors.py`, `app/core/middleware.py`,
+`app/schemas/common.py`, `app/services/health.py`.
+
+### 10. Code explanations
+See §4.2 (`main.py`), §4.3 (`errors.py`). The pattern to remember: **services raise typed
+errors, one handler maps them to HTTP** — no `HTTPException` sprinkled through business code.
+
+### 11. PowerShell commands
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\run-backend.ps1
+# another terminal
+Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Depth 4
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/info | ConvertTo-Json
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/projects/999
+```
+
+### 12. Expected output
+
+```
+{"status":"ok","service":"TransitionProof","version":"0.1.0","environment":"development",
+ "uptime_seconds":12.047,"checks":[{"name":"application","status":"ok",...},
+ {"name":"storage","status":"ok","detail":"evidence directory is writable"}, ...]}
+```
+
+```json
+{"error":{"code":"not_found","message":"Project 999 does not exist.",
+ "details":null,"request_id":"...","timestamp":"..."}}
+```
+
+### 13. Common errors
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `[Errno 10048] address already in use` | old server still running | `Get-NetTCPConnection -LocalPort 8000` then stop that PID, or use `-Port 8001` |
+| `503` on `/health` with `storage` degraded | storage directory missing | `mkdir backend\storage` (the app also creates it at startup) |
+| Response not JSON, but HTML | you hit `/docs` or a redirect | use the exact path with `/api/v1` |
+| `404 {"code":"not_found"}` vs plain 404 | an unhandled route | routes outside the app return Starlette's default; app routes always use the envelope |
+
+### 14. Exercises
+1. Call `/api/v1/health?include_details=false` and compare the body with `true`.
+2. Force a 422 by posting `{}` to `/api/v1/auth/login` and identify `details[0].field`.
+3. Explain why `/health` is outside `/api/v1`. (Answer: infrastructure, not product surface.)
+
+---
+
+## Phase 3 — Database and SQLAlchemy
+
+### 1. Objective
+Real tables, a connection discipline, and migrations from the first schema change onwards.
+
+### 2. Architecture
+```
+app/db/base.py        DeclarativeBase + naming convention (pk_, fk_, uq_, ix_, ck_)
+app/db/session.py     engine (one per process), SessionLocal, get_db dependency, PRAGMA
+app/db/types.py       UTCDateTime - timezone-aware timestamps on SQLite and PostgreSQL
+app/db/init_db.py     optional create_all for development only
+app/models/user.py    users
+app/models/project.py migration_projects
+migrations/versions/  4 revisions, head dc4239208469
+```
+
+### 3. Features implemented — all **COMPLETED AND VERIFIED**
+
+| # | Feature | Evidence |
+|---|---------|----------|
+| 1 | `users` table (id, username, email, password_hash, role, is_active, created_at) | `test_db.py` |
+| 2 | `migration_projects` table (13 columns) | `test_db.py::test_project_table_has_the_documented_columns` |
+| 3 | Engine/session/get_db, one session per request, always closed | `test_db.py::test_session_dependency_returns_its_connection` |
+| 4 | Naming convention for constraints | `db/base.py`, migration file names |
+| 5 | Timezone-aware datetime type | `test_db.py::test_defaults_are_applied` |
+| 6 | Alembic configured, 4 migrations, real downgrades | `alembic history` |
+| 7 | Project CRUD (create/list/get/update/delete) | `test_projects_api.py` (21) |
+| 8 | Pagination + filters | `test_projects_api.py` |
+| 9 | Unique project name enforced by the database | `test_db.py::test_project_name_is_unique` |
+| 10 | `PRAGMA foreign_keys=ON` so SQLite behaves like PostgreSQL | `test_db.py::test_foreign_keys_are_enforced_on_sqlite` |
+| 11 | No plaintext password column (structural test) | `test_db.py::test_users_table_never_has_a_plaintext_password_column` |
+| 12 | Dev auto-create tables, production migration path documented | `settings.auto_create_tables` |
+
+### 4. Backend explanation
+The single most important file is `db/session.py`. It encodes three distinctions beginners
+usually conflate: **engine** (connection pool, one per process), **session** (unit of work, one
+per request), **connection** (a socket borrowed from the pool). `get_db` is a generator
+dependency, so the `finally` block returns the session even when the endpoint raises.
+
+### 5. Frontend explanation
+**NOT IMPLEMENTED.** No project list page exists yet to consume `GET /api/v1/projects`.
+
+### 6. Database explanation
+
+```
+users
+  id, username (unique), email (unique), password_hash, role, is_active, created_at
+
+migration_projects
+  id, project_name (unique), description, source_environment, target_environment,
+  cloud_provider (default 'aws'), application_name, database_type, migration_date,
+  status (default 'draft'), owner_id -> users.id, created_at, updated_at
+```
+
+### 7. API explanation
+`POST /api/v1/projects`, `GET /api/v1/projects`, `GET/PUT/DELETE /api/v1/projects/{id}` — the
+pre-Phase-5 shape of these endpoints was extended, never replaced.
+
+### 8. Authentication and security
+Tables are created by migrations, not by hand; the unique index on project name is the real
+guarantee (the service check is only a nicer message). Foreign keys are enforced in dev.
+
+### 9. Important files
+`db/session.py`, `db/base.py`, `db/types.py`, `models/user.py`, `models/project.py`,
+`migrations/env.py`, `migrations/versions/754cf27ad3bb_*.py`.
+
+### 10. Code explanations
+See §4.4 (`db/session.py`), §4.5 (`models/project.py`), §4.6 (a migration).
+
+### 11. PowerShell commands
+
+```powershell
+cd backend
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\alembic.exe current
+.\.venv\Scripts\alembic.exe history
+.\.venv\Scripts\alembic.exe check
+.\.venv\Scripts\python.exe inspect_db.py
+```
+
+### 12. Expected output
+
+```
+dc4239208469 (head)
+b7c41d9f2ae3 -> dc4239208469 (head), evidence table
+094be2909f41 -> b7c41d9f2ae3, project ownership, application details and the new status vocabulary
+754cf27ad3bb -> 094be2909f41, add users.is_active and revoked_tokens
+<base> -> 754cf27ad3bb, initial schema: users and migration_projects
+No new upgrade operations detected.
+```
+
+### 13. Common errors
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `no such table: users` | migrations never applied, `AUTO_CREATE_TABLES=false` | `alembic upgrade head` |
+| `Target database is not up to date` | new migration not applied | same |
+| `table already exists` | `create_all` ran before Alembic | never mix them in one database; use Alembic |
+| `FOREIGN KEY constraint failed` on a valid insert | SQLite pragma missing on a custom engine | set it on the `Engine` class, as `session.py` does |
+| `alembic check` reports a diff | model changed without a migration | `alembic revision --autogenerate -m "..."` then review |
+
+### 14. Exercises
+1. Run `alembic downgrade -1` then `alembic upgrade head` **on a copy** of the database and
+   confirm the evidence table disappears and returns.
+2. Insert two projects with the same name through SQLite directly and read the error — the
+   database, not the API, is the guarantee.
+3. Add an index in a new migration, run `alembic check`, then revert.
+
+---
+
+## Phase 4 — Authentication and user management
+
+### 1. Objective
+Passwords stored safely, stateless sessions, three roles, and permission checks that cannot be
+bypassed from the client.
+
+### 2. Architecture
+```
+app/core/security.py   Argon2id hash/verify/rehash, JWT create/decode
+app/services/users.py  register, authenticate, list, update
+app/services/tokens.py jti deny-list (revoked_tokens)
+app/core/deps.py       CurrentUser, EngineerUser, AdminUser dependencies
+app/api/v1/auth.py     /register /login /logout /me
+app/api/v1/users.py    GET /users, PATCH /users/{id}   (admin)
+```
+
+### 3. Features implemented — all **COMPLETED AND VERIFIED**
+
+| # | Feature | Endpoint / file | Tests |
+|---|---------|-----------------|-------|
+| 1 | Argon2id hashing + transparent rehash | `security.py` | `test_auth.py` (28) |
+| 2 | Register (first user becomes ADMIN) | `POST /api/v1/auth/register` | `test_auth.py` |
+| 3 | Login → JWT, identical failure for unknown email and wrong password | `POST /api/v1/auth/login` | `test_auth.py` |
+| 4 | JWT with `sub role jti iat exp iss aud type`, algorithm allow-list | `security.py` | `test_auth.py` |
+| 5 | Logout = `jti` deny-list, effective on the next request | `POST /api/v1/auth/logout` | `test_auth.py` |
+| 6 | Current user | `GET /api/v1/auth/me` | `test_auth.py` |
+| 7 | Admin user list with search/pagination | `GET /api/v1/users` | `test_users_admin.py` (12) |
+| 8 | Admin role/active update with self-demote and last-admin guards | `PATCH /api/v1/users/{id}` | `test_users_admin.py` |
+| 9 | Role dependencies, role re-read from the database | `core/deps.py` | `test_rbac.py` (14) |
+| 10 | 401 vs 403 semantics, `WWW-Authenticate` on 401 | `errors.py` | `test_rbac.py`, `test_errors.py` |
+| 11 | Disabled account refused with 403 | `authenticate_user` | `test_auth.py` |
+| 12 | Password never logged, never in `repr`, never in a schema | `models/user.py::__repr__` | `test_db.py` |
+
+### 4. Backend explanation
+Registration hashes with Argon2id (memory-hard, salted); login verifies the hash and returns a
+signed JWT. The token proves **identity only** — the role is re-read from the database on every
+request, so a demotion takes effect immediately instead of when the token expires. Logout writes
+the token's `jti` to `revoked_tokens`; every authenticated request checks that list.
+
+### 5. Frontend explanation
+**NOT IMPLEMENTED.** No login form, no token storage, no refresh flow.
+
+### 6. Database explanation
+`users` gains `is_active`; `revoked_tokens(id, jti unique, user_id, expires_at, revoked_at)` is a
+deny-list, purgeable once `expires_at` passes.
+
+### 7. API explanation
+
+| Method | Path | Auth | Notes |
+|--------|------|------|-------|
+| POST | `/api/v1/auth/register` | - | 201; first account → ADMIN, later ones → VIEWER |
+| POST | `/api/v1/auth/login` | - | 401 indistinguishable for unknown email / wrong password |
+| POST | `/api/v1/auth/logout` | bearer | 204, revokes this token only |
+| GET | `/api/v1/auth/me` | bearer | current user |
+| GET | `/api/v1/users` | ADMIN | list/search/paginate |
+| PATCH | `/api/v1/users/{id}` | ADMIN | role / `is_active` |
+
+### 8. Authentication and security
+- Plaintext never stored, never logged, never returned.
+- Login failures are indistinguishable **and** comparable in time (a dummy hash is verified when
+  the email does not exist).
+- Token revocation is server-side, so "logout" means something.
+- The last admin cannot be demoted, and nobody can demote themselves — both would lock the
+  installation out.
+
+### 9. Important files
+`core/security.py`, `core/deps.py`, `services/users.py`, `services/tokens.py`,
+`models/revoked_token.py`, `api/v1/auth.py`, `api/v1/users.py`, `schemas/auth.py`.
+
+### 10. Code explanations
+See §4.7 (`security.py`) and §4.8 (`deps.py`).
+
+### 11. PowerShell commands
+
+```powershell
+$body = @{ username="priya.engineer"; email="priya@example.com"
+           password="correct-horse-battery"; password_confirm="correct-horse-battery" } | ConvertTo-Json
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/auth/register -Method Post -Body $body -ContentType "application/json"
+
+$token = (Invoke-RestMethod http://127.0.0.1:8000/api/v1/auth/login -Method Post `
+  -Body (@{email="priya@example.com"; password="correct-horse-battery"} | ConvertTo-Json) `
+  -ContentType "application/json").access_token
+
+Invoke-RestMethod http://127.0.0.1:8000/api/v1/auth/me -Headers @{ Authorization = "Bearer $token" }
+```
+
+### 12. Expected output
+
+```
+{"id":2,"username":"priya.engineer","email":"priya@example.com","role":"viewer","is_active":true,...}
+{"id":2,"username":"priya.engineer","email":"priya@example.com","role":"viewer","is_active":true,...}
+```
+
+A second registration is a `409`, not a duplicate row.
+
+### 13. Common errors
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `401 invalid_credentials` on the right password | email must be lowercase; the login body field is `email`, not `username` | send `email` |
+| `403 insufficient_role` | the account is genuinely VIEWER | an admin promotes it via PATCH |
+| `401` right after logout | correct behaviour — the `jti` is revoked | log in again |
+| `422` on register | password under 10 chars, or `password_confirm` mismatch, or extra field (schema forbids extras) | read `details[0].message` |
+| `SECRET_KEY` changed and every token fails | tokens are signed with it | that is the point; re-login |
+
+### 14. Exercises
+1. Register, decode the JWT payload at jwt.io (never paste a real token), and find `jti`, `iss`, `aud`.
+2. Log out, then call `/auth/me` with the same token; confirm 401 and locate the log line.
+3. Promote a viewer to engineer and confirm the **same token** gains the role (proves the role is
+   read from the database, not the token).
+
+---
+
+## Phase 5 — Migration project management and ownership
+
+### 1. Objective
+Projects that belong to someone, access that an admin grants, and a status lifecycle that cannot
+be skipped.
+
+### 2. Architecture
+```
+core/enums.py              ProjectStatus, PROJECT_STATUS_TRANSITIONS, allowed_transitions()
+models/project.py          owner_id, application_name, migration_date
+models/project_member.py   the access-grant join table
+services/projects.py       can_view / can_edit / visibility filter / lifecycle validation
+api/v1/projects.py         5 CRUD + 3 membership endpoints
+migrations/.../b7c41d9f2ae3  data migration (statuses + owner backfill)
+```
+
+### 3. Features implemented — all **COMPLETED AND VERIFIED**
+
+| # | Feature | Evidence |
+|---|---------|----------|
+| 1 | Owner FK (`RESTRICT`) + `owner_username` in responses | `test_project_ownership.py` (20) |
+| 2 | `project_members` join table with unique pair | `test_db.py` |
+| 3 | Five-state lifecycle with validated transitions | `test_project_status.py` (15) |
+| 4 | `allowed_transitions` computed on read, never stored | `test_project_status.py` |
+| 5 | `completed` is terminal and admin-only | `test_project_status.py` |
+| 6 | Admin-only delete, admin-only ownership transfer | `test_project_ownership.py` |
+| 7 | Visibility as a SQL predicate (pagination stays truthful) | `test_project_ownership.py` (`total` respects visibility) |
+| 8 | Invisible → 404, visible-but-read-only → 403 | `test_project_ownership.py` |
+| 9 | Member grant/revoke/list, duplicate and owner grants refused | `test_project_ownership.py` |
+| 10 | Ownership transfer removes the redundant membership grant | `test_transfer_to_an_assigned_member_removes_the_redundant_grant` |
+| 11 | Data migration: old statuses mapped, owner backfilled | `migrations/versions/b7c41d9f2ae3_*.py` |
+| 12 | Existing rows preserved | live verification record; dev DB still holds 2 projects |
+
+### 4. Backend explanation
+Two independent questions decide every action: **what is your role** (a ceiling) and **is this
+project yours** (the door). `can_view` and `can_edit` are the only implementation, and every
+write endpoint applies the role dependency first, then the project gate.
+
+### 5. Frontend explanation
+**NOT IMPLEMENTED.** No project list, create form, details page, edit form, delete confirmation,
+status indicator or role-based action visibility.
+
+### 6. Database explanation
+
+```
+migration_projects.owner_id -> users.id  ON DELETE RESTRICT
+project_members(id, project_id -> CASCADE, user_id -> CASCADE, added_by_id -> SET NULL,
+                created_at, UNIQUE(project_id, user_id))
+Indexes: (owner_id, status), status, project_name unique, member FKs
+```
+
+### 7. API explanation
+
+| Method | Path | Auth |
+|--------|------|------|
+| POST | `/api/v1/projects` | ENGINEER (creator becomes owner) |
+| GET | `/api/v1/projects` | any role (visible only; `status`, `search`, `owner_id`, `mine`) |
+| GET | `/api/v1/projects/{id}` | visible |
+| PUT | `/api/v1/projects/{id}` | ENGINEER owner/member; admin for owner change |
+| DELETE | `/api/v1/projects/{id}` | ADMIN |
+| GET/POST | `/api/v1/projects/{id}/members` | visible / ADMIN |
+| DELETE | `/api/v1/projects/{id}/members/{user_id}` | ADMIN |
+
+### 8. Authentication and security
+Illegal transition → `409 invalid_status_transition` naming the allowed set; non-admin completion
+→ `403 completion_requires_admin`; invisible project → `404`. A `403` is only used when the
+caller can already see the thing.
+
+### 9. Important files
+`core/enums.py`, `models/project.py`, `models/project_member.py`, `services/projects.py`,
+`api/v1/projects.py`, `schemas/project.py`, `migrations/versions/b7c41d9f2ae3_*.py`.
+
+### 10. Code explanations
+See §4.5 and §4.9 (`services/projects.py`).
+
+### 11. PowerShell commands
+
+```powershell
+$h = @{ Authorization = "Bearer $token" }
+$p = Invoke-RestMethod http://127.0.0.1:8000/api/v1/projects -Method Post -Headers $h `
+  -ContentType "application/json" -Body (@{ project_name="Checkout cutover"
+     source_environment="on-prem"; target_environment="aws"; database_type="postgresql" } | ConvertTo-Json)
+$p.allowed_transitions
+Invoke-RestMethod "http://127.0.0.1:8000/api/v1/projects/$($p.id)" -Method Put -Headers $h `
+  -ContentType "application/json" -Body (@{ status="completed" } | ConvertTo-Json)
+```
+
+### 12. Expected output
+
+```
+in_progress, blocked
+{"error":{"code":"invalid_status_transition","message":"Cannot move a project from 'draft' to
+ 'completed'. Allowed next statuses: in_progress, blocked.",...}}
+```
+
+### 13. Common errors
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| `409 invalid_status_transition` | skipped a step | move to `in_progress` first |
+| `409 conflict` on create | `project_name` already exists (unique) | choose another name |
+| `404` on your own project | you are not the owner and have no grant | an admin grants access |
+| `403 owner_change_forbidden` | an engineer tried to transfer ownership | admin only |
+| `403 completion_requires_admin` | engineer tried to sign off | admin completes |
+
+### 14. Exercises
+1. Walk a project through every legal path and print `allowed_transitions` at each step.
+2. Create a project as an engineer, then log in as another engineer and prove the first one is
+   invisible (404, and `total` is 0 for them).
+3. Transfer ownership to an assigned member and confirm the member row disappears.
+
+---
+
+## Phase 6 — Evidence upload and storage
+
+### 1. Objective
+Store the proof files the migration produced, safely, with provenance, under the same permissions.
+
+### 2. Architecture
+```
+services/file_validation.py  what may be stored (extension, MIME, signature, ZIP, JSON)
+services/storage.py          where bytes live (StorageBackend protocol + LocalFileStorage)
+services/evidence.py         permissions + the 7-step pipeline + two-store consistency
+models/evidence.py           metadata row
+api/v1/evidence.py           6 endpoints
+```
+
+### 3. Features implemented — all **COMPLETED AND VERIFIED**
+
+| # | Feature | Evidence |
+|---|---------|----------|
+| 1 | `evidence` table, 12 fields, FKs CASCADE/RESTRICT | `test_db.py`, migration |
+| 2 | `UNIQUE(project_id, checksum)` + `UNIQUE(storage_key)` | migration |
+| 3 | 10 categories, closed enum | `core/enums.py` |
+| 4 | Extension allow-list + blocked executables | `test_evidence.py` |
+| 5 | Declared-MIME consistency, `octet-stream` treated as unspecified | 2 regression tests |
+| 6 | Real signature bytes check | `test_content_signature_must_match_the_extension` |
+| 7 | ZIP member/expansion validation | `test_zip_containing_an_executable_is_refused`, `test_valid_zip_is_accepted` |
+| 8 | JSON must parse | `test_invalid_json_is_refused` |
+| 9 | Storage abstraction, no `Path` in the contract | `services/storage.py` |
+| 10 | SHA-256 during the write, size enforced during the copy, partial cleanup | `test_checksum_is_the_sha256_of_the_stored_bytes`, `test_storage_removes_a_partial_file_when_the_limit_is_hit` |
+| 11 | Duplicate → 409 with `evidence_id`, second copy deleted | `test_duplicate_upload_returns_409_and_keeps_one_copy` |
+| 12 | 6 endpoints with uploaded_by from the token | `test_evidence.py` (61) |
+| 13 | `storage_key` never in a response | `test_response_never_exposes_the_storage_location` |
+| 14 | Only `category`/`description` writable | `test_update_rejects_immutable_fields` |
+
+### 4. Backend explanation
+The hard part is that **two stores must agree**. The pipeline is ordered so nothing is written
+until every cheap check passes, and every failure path deletes the file it just wrote. Delete
+does the opposite order (row, then bytes) so the worst case is an invisible orphan rather than a
+row pointing at nothing.
+
+### 5. Frontend explanation
+**NOT IMPLEMENTED.** No evidence dashboard, upload widget, details panel or delete confirmation.
+`frontend/` holds only `README.md`; each planned screen's exact API call is listed in
+`docs/PHASE-6-GUIDE.md` §10.
+
+### 6. Database explanation
+
+```
+evidence
+  id, project_id -> migration_projects.id ON DELETE CASCADE
+  uploaded_by    -> users.id             ON DELETE RESTRICT
+  file_name, storage_key UNIQUE, file_type, file_size (BigInteger),
+  category (VARCHAR(40), server_default 'other'), description, checksum (64),
+  created_at, updated_at
+  UNIQUE (project_id, checksum), INDEX (project_id, created_at), + 4 single-column indexes
+```
+
+### 7. API explanation
+
+| Method | Path | Auth |
+|--------|------|------|
+| POST | `/api/v1/projects/{id}/evidence` | ENGINEER with project edit rights, multipart |
+| GET | `/api/v1/projects/{id}/evidence` | visible, `limit/offset/category` |
+| GET | `/api/v1/evidence/{id}` | visible via project |
+| GET | `/api/v1/evidence/{id}/download` | visible via project, streams bytes |
+| PUT | `/api/v1/evidence/{id}` | admin, or the uploader |
+| DELETE | `/api/v1/evidence/{id}` | ADMIN |
+
+### 8. Authentication and security
+Never trust the client's filename or MIME type; bytes decide. Files are never executed. Storage
+paths never leave the server. Downloads are `attachment` + `nosniff`, with an RFC 5987 filename.
+Guessing an id yields 404, not 403.
+
+### 9. Important files
+`services/file_validation.py`, `services/storage.py`, `services/evidence.py`,
+`models/evidence.py`, `schemas/evidence.py`, `api/v1/evidence.py`,
+`migrations/versions/dc4239208469_evidence_table.py`.
+
+### 10. Code explanations
+Full walkthrough exists in `docs/PHASE-6-GUIDE.md` §4; condensed in §4.10–§4.12 of this guide.
+
+### 11. PowerShell commands
+
+```powershell
+Invoke-WebRequest "http://127.0.0.1:8000/api/v1/projects/$pid/evidence" -Method Post -Headers $h `
+  -Form @{ file = Get-Item .\inventory.pdf; category = "source_infrastructure" } -SkipHttpErrorCheck |
+  Select-Object StatusCode, Content
+```
+
+### 12. Expected output
+
+```
+201 {"id":1,...,"file_name":"inventory.pdf","file_type":"application/pdf","file_size":45,
+     "checksum":"fe9a7d44...","uploaded_by":1,"uploaded_by_username":"admin.demo",...}
+```
+
+Refusals: `422 blocked_extension`, `422 signature_mismatch`, `422 mime_mismatch`,
+`413 file_too_large`, `409 duplicate_evidence`.
+
+### 13. Common errors
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| every upload `422 mime_mismatch` | a client claiming a specific wrong type (`octet-stream` is accepted) | send the real type, or fix the validator |
+| `413` though the file is small | the limit is bytes, not "lines" | check `MAX_UPLOAD_SIZE_MB` |
+| `409 duplicate_evidence` for "different" files | identical bytes (e.g. two fixtures) | hash both files; the checksum is the identity |
+| download is `404 storage_missing` | the file was removed outside the API | restore or delete the row |
+| `-SkipHttpErrorCheck` missing | PowerShell throws and hides the body | always pass it when testing failures |
+
+### 14. Exercises
+1. Upload four files: `.txt`, `.txt` renamed to `.pdf`, a real PDF, the same PDF again. Record the
+   `rule` for each.
+2. Break two-store consistency deliberately (delete the stored file), then confirm `404
+   storage_missing` and that `DELETE` still returns 204.
+3. Read `storage.py::save` and explain why the limit is enforced inside the copy loop.
+
+---
+## 3. The actual folder structure
+
+Produced from the repository (`git ls-files`, 97 tracked files). Caches, the virtual
+environment, the database and uploaded evidence are intentionally absent — they are ignored.
+
+```
+transitionproof/
+|-- .env.example                  template, committed
+|-- .gitignore                     secrets, *.db, storage, caches, node_modules
+|-- README.md
+|-- backend/
+|   |-- alembic.ini
+|   |-- pyproject.toml             ruff config
+|   |-- pytest.ini
+|   |-- requirements.txt
+|   |-- requirements-dev.txt
+|   |-- check_setup.py             Phase 1 self-check
+|   |-- inspect_db.py              read-only schema/printer (debugging aid)
+|   |-- app/
+|   |   |-- main.py                app factory, lifespan, middleware, handlers
+|   |   |-- api/
+|   |   |   |-- probes.py          GET / , GET /health
+|   |   |   |-- responses.py       shared OpenAPI response maps
+|   |   |   |-- v1/
+|   |   |   |   |-- router.py      includes auth, users, projects, evidence, system
+|   |   |   |   |-- auth.py        4 endpoints
+|   |   |   |   |-- users.py       2 endpoints
+|   |   |   |   |-- projects.py    8 endpoints
+|   |   |   |   |-- evidence.py    6 endpoints
+|   |   |   |   `-- system.py      info, health
+|   |   |-- core/
+|   |   |   |-- config.py          Settings (Pydantic Settings)
+|   |   |   |-- deps.py            CurrentUser / EngineerUser / AdminUser
+|   |   |   |-- enums.py           UserRole, ProjectStatus, transitions, EvidenceCategory
+|   |   |   |-- errors.py          AppError family + handlers
+|   |   |   |-- logging.py         console + rotating file
+|   |   |   |-- middleware.py      request id, timing, access log
+|   |   |   |-- security.py        Argon2id, JWT create/decode
+|   |   |   `-- time.py            utcnow()
+|   |   |-- db/
+|   |   |   |-- base.py            DeclarativeBase + naming convention
+|   |   |   |-- session.py         engine, SessionLocal, get_db, PRAGMA foreign_keys
+|   |   |   |-- types.py           UTCDateTime
+|   |   |   `-- init_db.py         dev-only create_all
+|   |   |-- models/                user, project, project_member, evidence, revoked_token
+|   |   |-- schemas/               auth, common, project, evidence
+|   |   |-- services/              users, tokens, projects, evidence, file_validation,
+|   |   |                          storage, health
+|   |   |-- reports/               empty package (Phase 12)
+|   |   |-- storage/               empty package marker (the bytes live in backend/storage/)
+|   |   `-- verification/          empty package (Phase 7)
+|   |-- migrations/
+|   |   |-- env.py
+|   |   |-- script.py.mako
+|   |   `-- versions/
+|   |       |-- 754cf27ad3bb_initial_schema_users_and_migration_.py
+|   |       |-- 094be2909f41_add_users_is_active_and_revoked_tokens.py
+|   |       |-- b7c41d9f2ae3_project_ownership_status_lifecycle.py
+|   |       `-- dc4239208469_evidence_table.py        <- head
+|   |-- storage/                   evidence bytes (git-ignored, never served)
+|   `-- tests/                     12 modules, 209 tests
+|-- docs/
+|   |-- ARCHITECTURE.md  DECISIONS.md  ROADMAP.md
+|   |-- PHASE-1-GUIDE.md ... PHASE-6-GUIDE.md
+|   |-- PHASE-5-VERIFICATION.md  PHASE-6-VERIFICATION.md
+|   |-- EXERCISES-1-3-WORKBOOK.md
+|   `-- TRANSITIONPROOF-COMPLETE-GUIDE.md   <- this file
+|-- frontend/README.md             placeholder only — NO React code exists
+|-- infra/terraform/README.md      placeholder only — NO Terraform code exists
+`-- scripts/                       check-env.ps1, setup-backend.ps1, run-backend.ps1
+```
+
+Two honest notes: `app/verification/`, `app/reports/` and `app/storage/` contain only
+`__init__.py` (the first two are reserved for later phases; `app/storage/` documents the
+storage rules and holds no code — the implementation is `app/services/storage.py`).
+
+---
+
+## 4. Line-by-line code explanations
+
+Each file below was read from the repository at commit `2677c0d`. Quoted lines are verbatim.
+"Connects to" explains the import graph, so you can see which layer depends on which.
+
+### 4.1 `backend/app/core/config.py` — every setting, one place
+
+**Purpose.** One typed object that owns every configuration value, loaded from the environment
+and `.env`, validated at import time.
+
+**Important imports.** `BaseSettings` / `SettingsConfigDict` (pydantic-settings) provide the
+env-file loading and type coercion; `Path` resolves the backend directory so relative settings
+never depend on the current working directory.
+
+```python
+BACKEND_DIR: Path = Path(__file__).resolve().parents[2]
+PROJECT_ROOT: Path = BACKEND_DIR.parent
+```
+`__file__` is `.../backend/app/core/config.py`; `parents[0]` is `core`, `[1]` is `app`,
+`[2]` is `backend`. Two stable roots, computed once, so `storage_dir` can be resolved even when
+the process is started from the repository root instead of `backend/`.
+
+```python
+env_file=(PROJECT_ROOT / ".env", BACKEND_DIR / ".env")
+```
+Python reads the **first file that exists** for each key. The project-root `.env` is the normal
+location; the backend-local one is an override for people who prefer it there. Neither is
+committed.
+
+```python
+database_url: str = "sqlite:///./transitionproof.db"
+auto_create_tables: bool = True
+sql_echo: bool = False
+```
+The database is one string. Switching to PostgreSQL is this value plus a driver, not a code
+change. `auto_create_tables` is a *development convenience*; production sets it false and relies
+on Alembic, which is the only owner of schema in a real deployment.
+
+```python
+storage_dir: Path = Path("./storage")
+max_upload_size_mb: int = 10
+```
+Phase 6 settings. They live here rather than in the storage module, so the same values are read
+by the health probe, the validator and the uploader.
+
+```python
+@property
+def absolute_storage_dir(self) -> Path:
+    path = self.storage_dir
+    return path if path.is_absolute() else (BACKEND_DIR / path).resolve()
+
+@property
+def upload_limit_bytes(self) -> int:
+    return self.max_upload_size_mb * 1024 * 1024
+```
+Derived values as properties, not stored fields: one source of truth, no chance of the two
+disagreeing, and tests can override `storage_dir` alone.
+
+```python
+@model_validator(mode="after")
+def _reject_unsafe_production_secret(self) -> Settings:
+    ...
+```
+Refuses to start in production with the placeholder key. This is the highest-value validation in
+the file: with a known key, anyone who read the repository can forge a token for any role.
+
+**Connects to.** Imported by `db/session.py`, `core/security.py`, `services/storage.py`,
+`services/health.py`, `main.py`, and the test fixtures. Nothing imports *from* it except leaf
+consumers — it is a dependency, never a dependent.
+
+### 4.2 `backend/app/main.py` — the app factory
+
+```python
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    configure_logging()
+    settings.ensure_directories()
+    ...
+    init_db()
+    enforce_token_lifetime_limit()
+    if settings.uses_placeholder_secret:
+        logger.warning(...)
+    yield
+    dispose_engine()
+```
+Startup runs once per process, not per request: logging, directories, optional table creation, a
+sanity check on the configured token lifetime, and a warning (not a crash) about the dev key.
+`yield` is the boundary between startup and shutdown; `dispose_engine()` releases pooled
+connections so Docker restarts and repeated test app starts do not leak them.
+
+```python
+app = FastAPI(title=settings.app_name, version=settings.app_version,
+              description=DESCRIPTION, openapi_tags=TAGS_METADATA, lifespan=lifespan,
+              docs_url="/docs", redoc_url="/redoc", openapi_url="/openapi.json")
+```
+Metadata is configuration, so `/docs` is generated from the real schemas rather than maintained
+by hand.
+
+```python
+register_exception_handlers(app)
+app.add_middleware(RequestContextMiddleware)
+app.include_router(probes_router)
+app.include_router(api_router, prefix=settings.api_v1_prefix)
+```
+Order matters in two ways: handlers are registered **before** anything can raise, and probes are
+mounted **without** the version prefix. A load balancer must find `/health` even after `/api/v1`
+becomes `/api/v2`.
+
+**Connects to.** Imports the routers, the error handlers, the middleware, `init_db`, and
+`enforce_token_lifetime_limit` from `services/users.py`. It contains no business logic.
+
+### 4.3 `backend/app/core/errors.py` — one envelope for every failure
+
+```python
+class AppError(Exception):
+    status_code: int = status.HTTP_500_INTERNAL_SERVER_ERROR
+    code: str = "internal_error"
+    message: str = "An unexpected error occurred."
+```
+A deliberate failure carries its own status code, machine code and message. Subclasses
+(`NotFoundError` 404, `ConflictError` 409, `UnauthorizedError` 401, `ForbiddenError` 403,
+`FileValidationError` 422, `PayloadTooLargeError` 413, `StorageUnavailableError` 503) are the
+vocabulary a service is allowed to speak.
+
+```python
+raise UnauthorizedError("...", code="token_revoked")
+```
+`code` is overridable per call site, so the client can distinguish `token_expired` from
+`token_revoked` without a second exception class per nuance.
+
+```python
+headers={"WWW-Authenticate": "Bearer"}
+```
+Only on 401. The header is part of the HTTP spec for 401 and tells a client which scheme to use;
+omitting it makes some proxies treat the response as a generic error.
+
+`register_exception_handlers(app)` maps four things onto the same body shape:
+`AppError`, `RequestValidationError` (422 `validation_error` with a per-field `details` list),
+`StarletteHTTPException` (404/405 etc.), and `SQLAlchemyError` (503), plus a final
+unhandled-exception handler that returns a generic 500 **and logs the traceback**.
+
+**Why it matters.** A client writes one error parser. And an internal detail — SQL, a path, a
+stack — never reaches the response.
+
+### 4.4 `backend/app/db/session.py` — engine, session, dependency
+
+```python
+@event.listens_for(Engine, "connect")
+def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record) -> None:
+    if dbapi_connection.__class__.__module__.startswith("sqlite3"):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+```
+SQLite parses `FOREIGN KEY` but **ignores it per connection** unless this pragma runs. Registering
+it on the `Engine` class (not one instance) means every engine in the process — including the
+per-test engines — behaves like PostgreSQL. Without it, `owner_id = 99999` would be stored
+happily in development and fail only in production.
+
+```python
+engine: Engine = create_engine(settings.database_url, echo=settings.sql_echo,
+                               pool_pre_ping=True, connect_args=_connect_args())
+```
+`pool_pre_ping` costs one cheap round trip per checkout and rescues the app after a database
+restart. `_connect_args()` returns `{"check_same_thread": False}` only for SQLite, because FastAPI
+runs sync endpoints in a thread pool.
+
+```python
+SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+```
+`expire_on_commit=False` keeps loaded attributes usable after commit, so a response model can read
+`project.id` and `created_at` without triggering another `SELECT` (or failing after close).
+
+```python
+def get_db() -> Iterator[Session]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+```
+The generator dependency. FastAPI runs everything before `yield`, injects the session, then
+resumes here after the response. The `finally` is the guarantee — proven by
+`test_session_dependency_returns_its_connection`, which asserts the pool's checkout counter goes
+1 → 0.
+
+### 4.5 `backend/app/models/project.py` and `models/evidence.py` — the tables
+
+`migration_projects` (13 columns, from `inspect_db.py`):
+
+```
+id, project_name (unique), description, source_environment, target_environment,
+cloud_provider, database_type, status, created_at, updated_at,
+application_name, migration_date, owner_id -> users.id (ON DELETE RESTRICT)
+```
+
+```python
+owner_id: Mapped[int] = mapped_column(
+    ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True
+)
+owner: Mapped[User] = relationship(lazy="joined", foreign_keys=[owner_id])
+```
+`RESTRICT` because a project must always have an owner who can be named. `lazy="joined"` because
+the list endpoint returns `owner_username`: without it, 50 projects would fire 50 extra
+`SELECT`s (the N+1 problem).
+
+```python
+Index("ix_migration_projects_owner_id_status", "owner_id", "status")
+```
+One composite index for the query the UI actually makes: "my projects in this status".
+
+`evidence` in full (verbatim from §4.10, summarised here):
+
+```python
+__table_args__ = (
+    UniqueConstraint("project_id", "checksum", name="uq_evidence_project_id_checksum"),
+    Index("ix_evidence_project_id_created_at", "project_id", "created_at"),
+)
+```
+Two constraints, two jobs: the unique pair is the duplicate guarantee; the index serves "this
+project's evidence, newest first".
+
+```python
+category: Mapped[EvidenceCategory] = mapped_column(
+    EVIDENCE_CATEGORY_TYPE, nullable=False,
+    default=EvidenceCategory.OTHER, server_default=EvidenceCategory.OTHER.value, index=True)
+```
+Three defaults because three layers can insert: the ORM (`default`), raw SQL
+(`server_default`), and the validator (the enum itself). Without the server default, a manual
+`INSERT` would violate NOT NULL.
+
+### 4.6 A migration, read as a document
+
+`backend/migrations/versions/dc4239208469_evidence_table.py` opens with its own risk assessment:
+
+```
+RISK ASSESSMENT (read this before applying)
+This migration only CREATES a new table. It does not alter or drop an existing one, so
+there is no row that can be lost and no backfill to get wrong.
+```
+
+```python
+def upgrade() -> None:
+    op.create_table('evidence', ... sa.ForeignKeyConstraint(..., ondelete='CASCADE'), ...)
+    with op.batch_alter_table('evidence', schema=None) as batch_op:
+        batch_op.create_index(batch_op.f('ix_evidence_category'), ['category'], unique=False)
+```
+`batch_alter_table` on a brand-new table looks redundant — it is there so every later `ALTER`
+follows the one pattern SQLite requires (table rebuild), instead of a different style per
+migration.
+
+```python
+def downgrade() -> None:
+    ...drop indexes...
+    op.drop_table('evidence')
+```
+A real downgrade, honest about its cost: dropping the table discards the metadata. The bytes on
+disk are not removed by Alembic, so a downgrade after real uploads needs a manual cleanup — which
+is why the docstring says so.
+### 4.7 `backend/app/core/security.py` — passwords and tokens
+
+**Purpose.** The only place that knows how a password is hashed and how a token is signed or
+verified.
+
+```python
+_hasher = PasswordHasher()
+```
+One hasher per process. Library defaults are Argon2id, `t=3`, `m=64 MiB`, `p=4`, 16-byte salt,
+32-byte output — memory-hard on purpose, so a GPU cannot test billions of guesses per second.
+
+```python
+def hash_password(plain_password: str) -> str:
+    return _hasher.hash(plain_password)
+```
+The returned string is `$argon2id$v=19$m=65536,t=3,p=4$<salt>$<hash>` — algorithm, parameters and
+salt are *inside* it, which is why `users` has no salt column.
+
+```python
+def verify_password(plain_password: str, password_hash: str) -> bool:
+    try:
+        return _hasher.verify(password_hash, plain_password)
+    except (VerifyMismatchError, VerificationError, InvalidHashError):
+        return False
+```
+Constant-time comparison inside the library. A corrupted or unreadable hash returns `False`
+rather than raising, so a data problem cannot become a 500 that reveals the account exists.
+
+```python
+@lru_cache(maxsize=1)
+def _dummy_hash() -> str: ...
+
+def simulate_verification(plain_password: str) -> None:
+    try:
+        _hasher.verify(_dummy_hash(), plain_password)
+    except (...): pass
+```
+The timing equaliser. Unknown email ≈ 1 ms, wrong password ≈ 50 ms; an attacker measuring that
+difference can enumerate accounts. Verifying against a dummy hash makes both paths cost the same.
+`lru_cache` computes the dummy hash once, not on every login.
+
+```python
+"sub": str(subject), "role": role, "jti": uuid.uuid4().hex,
+"iat": int(now.timestamp()), "exp": int(expires_at.timestamp()),
+"iss": settings.jwt_issuer, "aud": settings.jwt_audience, "type": "access",
+```
+Every claim has a consumer: `sub` identifies the user, `jti` is the revocation handle, `exp` is
+enforced on decode, `iss`/`aud` stop a token minted for another service from being accepted, and
+`type` stops a future refresh token being used as an access token.
+
+```python
+payload = jwt.decode(token, settings.secret_key,
+                     algorithms=[settings.jwt_algorithm],
+                     audience=settings.jwt_audience, issuer=settings.jwt_issuer,
+                     options={"require": ["exp", "iat", "sub", "jti", "aud", "iss"]})
+```
+`algorithms=[...]` is an **allow-list**. Passing `None`, or trusting the token's own `alg`
+header, is the classic "alg: none" vulnerability: an attacker rewrites the header and skips the
+signature. `require` refuses a token that simply omits `exp`.
+
+```python
+if payload.get("type") != "access":
+    raise TokenError("Unexpected token type.")
+```
+A second lock on the same door — cheap, and it closes the "we add refresh tokens later" hole
+before it opens.
+
+### 4.8 `backend/app/core/deps.py` — who is calling, and may they
+
+```python
+bearer_scheme = HTTPBearer(scheme_name="BearerToken", auto_error=False, ...)
+```
+`auto_error=False` is the important flag: FastAPI's default is 403 for a missing header, but a
+missing credential is **401**. With it off, our own `UnauthorizedError` decides.
+
+```python
+def get_current_user(claims=Depends(get_token_claims), db=Depends(get_db)) -> User:
+    if is_revoked(db, claims.jti):
+        raise UnauthorizedError(..., code="token_revoked")
+    user = db.get(User, int(claims.subject))
+    if user is None: raise UnauthorizedError(..., code="user_not_found")
+    if not user.is_active: raise ForbiddenError(..., code="account_disabled")
+    return user
+```
+Four checks, four different reasons, in increasing cost: revoked (`SELECT` on a small table), then
+parse the subject, then load the user, then check the account state. The **role comes from
+`user.role`, not from `claims.role`** — so demoting someone takes effect on their next request
+instead of when their token expires (ADR-010).
+
+```python
+def require_roles(*allowed: UserRole):
+    allowed_set = set(allowed)
+    def guard(current_user: User = Depends(get_current_user)) -> User:
+        if current_user.role not in allowed_set:
+            raise ForbiddenError(f"This action requires one of: "
+                                 f"{', '.join(sorted(r.value for r in allowed_set))}.",
+                                 code="insufficient_role")
+        return current_user
+    return guard
+
+CurrentUser  = Annotated[User, Depends(get_current_user)]
+AdminUser    = Annotated[User, Depends(require_roles(UserRole.ADMIN))]
+EngineerUser = Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.ENGINEER))]
+```
+A dependency factory: the permission is declared next to the endpoint it protects and shows up in
+review. The error message lists the roles, so a client learns the rule, not the code.
+
+**Connects to.** `services/tokens.is_revoked`, `core/security.decode_access_token`,
+`db/session.get_db`, `models/user.User`. Every protected router imports the three aliases.
+
+### 4.9 `backend/app/services/projects.py` — the permission core
+
+**Purpose.** All project rules live here: who can see one, who can edit one, the visibility
+filter, the lifecycle check, ownership transfer and deletion (including its files).
+
+The two functions every other module depends on:
+
+```python
+project_service.get_project_for_view(db, project_id, actor)   # 404 if the caller cannot see it
+project_service.can_edit(db, project, actor)                  # owner or assigned member?
+project_service.can_view(db, project, actor)                  # owner, member, or admin?
+```
+`evidence.py` calls exactly these, which is the point: **Phase 6 did not invent a second
+permission system**, it composed Phase 5's.
+
+Behaviour verified by tests, in the order a request hits it:
+
+1. **Visibility is a SQL predicate**, not a Python filter — `list_projects` builds a `WHERE`
+   clause, so `total` counts only what the caller may see (`test_total_respects_visibility`).
+2. **404 before 403**: an invisible project raises `NotFoundError` before any role nuance.
+3. **`completed` is admin-only**: the transition is legal, but the actor is not
+   (`403 completion_requires_admin`).
+4. **Ownership transfer** deletes the promoted user's redundant `project_members` row in the same
+   transaction — otherwise the owner would also be a member, two answers to one question.
+5. **`delete_project`** collects the project's `storage_key`s *before* the cascade and removes the
+   files *after* the commit, because `ON DELETE CASCADE` destroys the keys along with the rows.
+
+### 4.10 `backend/app/services/evidence.py` — the pipeline
+
+```python
+project = _project_for_upload(db, project_id, actor)
+```
+Two gates in one call: `get_project_for_view` (404 if invisible) then `can_edit` (403
+`read_only_project` if visible but read-only).
+
+```python
+if declared_size is not None and declared_size > settings.upload_limit_bytes:
+    raise PayloadTooLargeError(..., details={"limit_bytes": ..., "received_bytes": declared_size})
+```
+Advisory only — the client could lie. The real enforcement is inside `storage.save()`, which
+counts bytes while copying.
+
+```python
+safe_name = normalise_filename(filename)
+spec = resolve_declared_type(safe_name, content_type)
+head = stream.read(HEAD_BYTES)
+stream.seek(0)
+validate_signature(head, spec)
+if spec.is_archive: validate_archive(stream)
+if spec.extension == ".json": validate_json_document(stream)
+```
+Peek 512 bytes, rewind, then check. `seek(0)` matters: the storage layer needs the stream from
+byte zero, and `validate_archive` / `validate_json_document` also rewind in a `finally`.
+
+```python
+stored = storage.save(stream, project_id=project.id,
+                      extension=spec.extension, max_bytes=settings.upload_limit_bytes)
+```
+One call does four things: pick a UUID key, hash while writing, enforce the limit, delete the
+partial file on any exception.
+
+```python
+existing_id = db.scalar(select(Evidence.id).where(
+    Evidence.project_id == project.id, Evidence.checksum == stored.checksum))
+if existing_id is not None:
+    storage.delete(stored.key)
+    raise ConflictError("This exact file has already been uploaded to this project.",
+                        code="duplicate_evidence", details={"evidence_id": existing_id})
+```
+Duplicate detection *after* writing, because the checksum only exists once the bytes were
+streamed. The consequence is explicit cleanup — the second copy is deleted before the error.
+
+```python
+try:
+    db.commit()
+except IntegrityError:
+    db.rollback(); storage.delete(stored.key)
+    raise ConflictError(..., code="duplicate_evidence")
+except SQLAlchemyError:
+    db.rollback(); storage.delete(stored.key)
+    raise StorageUnavailableError("The evidence could not be recorded. Please try again.")
+```
+`IntegrityError` = the unique constraint fired (two uploads raced past the pre-check).
+Any other database error = the row will never exist, so the file must go.
+
+```python
+def delete_evidence(db, evidence_id, actor) -> None:
+    if actor.role is not UserRole.ADMIN:
+        raise ForbiddenError("Deleting evidence requires the admin role.", code="delete_requires_admin")
+    evidence = _evidence_or_404(db, evidence_id)
+    storage_key = evidence.storage_key
+    db.delete(evidence); db.commit()
+    try: get_storage().delete(storage_key)
+    except StorageError: logger.error("evidence_file_orphaned ...")
+```
+Row first, bytes second, and a storage failure is **logged, not raised** — the delete already
+succeeded in the database, so a 500 would invite a retry of a completed request.
+
+### 4.11 `backend/app/services/storage.py` — the interface and the local backend
+
+```python
+class StorageBackend(Protocol):
+    def save(self, stream: BinaryIO, *, project_id: int, extension: str,
+             max_bytes: int) -> StoredObject: ...
+    def iter_chunks(self, key: str) -> Iterator[bytes]: ...
+    def exists(self, key: str) -> bool: ...
+    def delete(self, key: str) -> bool: ...
+```
+No `Path`, no filename, no directory: exactly what both a filesystem and S3 can implement.
+`iter_chunks` yields **bytes**, which is why an S3 backend will not change a single caller.
+
+```python
+self.root = (root / "evidence").resolve()
+```
+Everything lives under one subdirectory, so the storage root can also hold other artefacts later
+(reports, exports) without a second setting.
+
+```python
+pure = PurePosixPath(key)
+if pure.is_absolute() or ".." in pure.parts:
+    raise StorageFailureError("invalid storage key")
+candidate = (self.root / key).resolve()
+if not candidate.is_relative_to(self.root):
+    raise StorageFailureError("storage key escapes the storage root")
+```
+Two checks. The first is a string-level refusal; the second catches what strings cannot — a
+symlink that resolves outside the root.
+
+```python
+key = f"{project_id}/{uuid4().hex}{extension}"
+with target.open("xb") as destination:
+    while chunk := stream.read(CHUNK_SIZE):
+        size += len(chunk)
+        if size > max_bytes: raise StorageTooLargeError(...)
+        digest.update(chunk)
+        destination.write(chunk)
+except BaseException:
+    target.unlink(missing_ok=True); raise
+```
+`"xb"` fails on an existing key (a collision must be an error, never a silent overwrite).
+`BaseException` also catches `KeyboardInterrupt` and the `GeneratorExit` a disconnecting client
+causes — every path deletes the partial file. `fsync` afterwards makes the write durable before
+the row claims the file exists.
+
+```python
+if size == 0:
+    target.unlink(missing_ok=True)
+    raise StorageFailureError("refusing to store an empty file")
+```
+An empty file would hash to `e3b0c442…` and make every duplicate check a false positive.
+
+```python
+def _prune(self, directory: Path) -> None:
+    if directory == self.root: return
+    try: directory.rmdir()
+    except OSError: pass
+```
+`rmdir` refuses a non-empty directory — exactly the race-safe behaviour wanted: a concurrent
+upload keeps the folder, and the failure is ignored on purpose.
+
+### 4.12 `backend/app/services/file_validation.py` — the three checks
+
+```python
+UNSPECIFIED_CLAIM: Final[str] = "application/octet-stream"
+def _claims(*values: str) -> frozenset[str]:
+    return frozenset({*values, UNSPECIFIED_CLAIM})
+```
+`octet-stream` means "the client did not say". PowerShell and curl send it for every file; treating
+it as a claim blocked all real uploads (see §2 Phase 6, error 1).
+
+```python
+BLOCKED_EXTENSIONS = frozenset({".exe", ".dll", ".msi", ".scr", ".com", ".bat", ".cmd",
+                                ".ps1", ".vbs", ".js", ".jar", ".sh", ".bin", ".py",
+                                ".rb", ".php", ".pl"})
+BLOCKED_ARCHIVE_MEMBERS = BLOCKED_EXTENSIONS | {".html", ".htm", ".svg"}
+```
+Checked *before* the allow-list so the refusal can be specific ("executables are never
+evidence"). The archive list adds the three types a browser would render — stored HTML is a
+stored-XSS vector.
+
+```python
+name = raw.replace("\\", "/").split("/")[-1]
+name = "".join(c for c in name if c.isprintable()).strip()
+name = name.strip(".")
+```
+Traversal is neutralised **structurally**: everything before the last separator is discarded, so
+`../../etc/passwd` becomes `passwd`, which then fails the extension check on its own merits.
+
+```python
+if spec.magic and not head.startswith(spec.magic):
+    raise FileValidationError(..., details={"rule": "signature_mismatch"})
+```
+The check a client cannot lie about: `%PDF-`, `\x89PNG\r\n\x1a\n`, `\xff\xd8\xff`, and three ZIP
+signatures. Text types instead assert "decodes as UTF-8, no NUL byte", trimming up to three
+trailing bytes so a multi-byte character cut at the 512-byte boundary is not a rejection.
+
+```python
+total_uncompressed = sum(member.file_size for member in members)
+if total_uncompressed > MAX_ARCHIVE_UNCOMPRESSED_BYTES:   # 200 MB
+    raise ... {"rule": "archive_too_large"}
+for member in members:
+    if member_path.is_absolute() or ".." in member_path.parts: raise ... "archive_path_traversal"
+    if member_path.suffix.lower() in BLOCKED_ARCHIVE_MEMBERS:  raise ... "archive_blocked_member"
+```
+The zip-bomb guard: 3 KB can declare 40 GB. A size limit on the upload cannot catch that; the
+declared uncompressed total can.
+
+### 4.13 `backend/app/api/v1/evidence.py` — thin controllers
+
+```python
+def _content_disposition(file_name: str) -> str:
+    ascii_fallback = file_name.encode("ascii", "ignore").decode().replace('"', "") or "evidence"
+    return f"attachment; filename=\"{ascii_fallback}\"; filename*=UTF-8''{quote(file_name)}"
+```
+Three problems, two lines: `attachment` (save, never render), RFC 5987 `filename*` (UTF-8 names),
+and quote-stripping (a filename containing `"` or a newline could inject a second header).
+
+```python
+def download_evidence(actor: CurrentUser, evidence_id: int = Path(ge=1), db=Depends(get_db)):
+    evidence, storage = evidence_service.resolve_download(db, evidence_id, actor)
+    return StreamingResponse(storage.iter_chunks(evidence.storage_key),
+        media_type=evidence.file_type,
+        headers={"Content-Disposition": _content_disposition(evidence.file_name),
+                 "X-Content-Type-Options": "nosniff",
+                 "Content-Length": str(evidence.file_size)})
+```
+`resolve_download` authorises **and** checks `exists()` before the response starts, because a
+`StreamingResponse` sends its 200 headers before the first byte. Without it, a missing file would
+be a 200 with a truncated body.
+
+```python
+def upload_evidence(actor: EngineerUser, file: UploadFile = File(...),
+                    category: EvidenceCategory = Form(...), ...):
+    evidence = evidence_service.create_evidence(db, ..., stream=file.file, ...)
+```
+`actor: EngineerUser` is not unused — the dependency runs before the body is read, so a viewer is
+refused without consuming 10 MB. `file.file` passes the file object, not `await file.read()`.
+
+### 4.14 `backend/tests/conftest.py` — isolation
+
+```python
+@pytest.fixture(autouse=True)
+def isolated_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    storage_root = tmp_path / "storage"
+    storage_root.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(settings, "storage_dir", storage_root)
+    return storage_root
+```
+`autouse` because the failure without it is silent: a test would write into the developer's real
+`backend/storage/`. The `mkdir` is not cosmetic — omitting it made the health probe report
+"storage degraded" and six unrelated tests fail with 503. A fixture that redirects a real
+dependency must create what it points at.
+
+Tests also get their own SQLite file per test (`tmp_path`), so a suite run can never touch
+`transitionproof.db`. That is why the project can honestly say "never use the production database
+for tests".
+---
+
+## 5. Concepts, in English and Kannada, with real code
+
+Format for each: **English → Kannada → code from this repository → real-world example.**
+Only technologies that actually exist in the repository are covered. React appears here **only**
+as "planned, not present".
+
+### 5.1 Python fundamentals used here
+
+**English.** This project uses type hints (`Mapped[int]`), dataclasses (`StoredObject`), context
+managers (`with`), generators (`yield`), f-strings, and exceptions with custom classes. A generator
+is the reason a 10 MB download never sits in memory: it yields one 64 KiB chunk at a time.
+
+**Kannada.** ಇಲ್ಲಿ type hints, dataclasses, `with` context manager, `yield` generator ಮತ್ತು ನಮ್ಮದೇ
+exception classes ಬಳಸಿದ್ದೇವೆ. `yield` ಇದ್ದರಿಂದ ಫೈಲ್ ತುಂಡು ತುಂಡಾಗಿ ಹೋಗುತ್ತದೆ - ಪೂರ್ತಿ ಫೈಲ್
+memory ಗೆ ಬರುವುದಿಲ್ಲ.
+
+**Code** (`services/storage.py`):
+```python
+while chunk := stream.read(CHUNK_SIZE):
+    yield chunk
+```
+The walrus operator assigns *and* tests in one line; the loop ends on the first empty read.
+
+**Real world.** Streaming a video: the player starts after a few hundred kilobytes, not after the
+whole file. Same idea, different payload.
+
+### 5.2 FastAPI
+
+**English.** A Python web framework where a function + type hints = an endpoint with validation,
+serialisation and documentation. Dependencies (`Depends`) run before the function and can reject
+the request.
+
+**Kannada.** FastAPI ನಲ್ಲಿ function ಮತ್ತು type hints ಬರೆದರೆ ಸಾಕು - validation, JSON conversion,
+`/docs` ಎಲ್ಲವೂ ತಾನೇ ಆಗುತ್ತದೆ. `Depends` ಮೂಲಕ auth ಮತ್ತು database session ಬರುತ್ತದೆ.
+
+**Code** (`api/v1/evidence.py`):
+```python
+@router.get("/evidence/{evidence_id}", response_model=EvidenceRead)
+def get_evidence(actor: CurrentUser, evidence_id: int = Path(ge=1), db: Session = Depends(get_db)):
+```
+`CurrentUser` is a dependency disguised as a parameter; `Path(ge=1)` rejects `0` and negatives
+before the function runs.
+
+**Real world.** A restaurant menu that refuses impossible orders (item 0, quantity -3) before the
+kitchen ever sees them.
+
+### 5.3 REST APIs
+
+**English.** Resources are nouns in the URL, actions are HTTP methods, and status codes carry
+meaning: 201 created, 204 deleted, 404 absent, 409 conflict, 413 too large, 422 unacceptable, 503
+retry later.
+
+**Kannada.** URL resource ಅನ್ನು ಸೂಚಿಸುತ್ತದೆ, method ಕ್ರಿಯೆಯನ್ನು. Status code ಒಪ್ಪಂದದ ಭಾಗ -
+201 ಸೃಷ್ಟಿ, 204 ಅಳಿಸುವಿಕೆ, 409 ಘರ್ಷಣೆ, 413 ದೊಡ್ಡ ಫೈಲ್.
+
+**Code** (`api/v1/evidence.py`):
+```python
+@router.post("/projects/{project_id}/evidence", status_code=status.HTTP_201_CREATED)
+@router.delete("/evidence/{evidence_id}", status_code=status.HTTP_204_NO_CONTENT)
+```
+**Real world.** A library: the shelf is the URL, "borrow"/"return" are the methods, and the
+receipt says what happened (`201`, `409 already borrowed`).
+
+### 5.4 SQLAlchemy (the ORM)
+
+**English.** Python classes map to tables; instances map to rows. You express queries in Python,
+and it generates SQL for the configured dialect — the same code on SQLite and PostgreSQL.
+
+**Kannada.** Python class = table, object = row. ನಾವು Python ನಲ್ಲಿ query ಬರೆಯುತ್ತೇವೆ, ಅದು SQL
+ಆಗಿ ಬದಲಾಗುತ್ತದೆ. ಒಂದೇ code SQLite ಮತ್ತು PostgreSQL ಎರಡಕ್ಕೂ ಕೆಲಸ ಮಾಡುತ್ತದೆ.
+
+**Code** (`services/evidence.py`):
+```python
+existing_id = db.scalar(select(Evidence.id).where(
+    Evidence.project_id == project.id, Evidence.checksum == stored.checksum))
+```
+**Real world.** A translator between you and a foreign librarian: you ask in your language, the
+book arrives, and you never learn the librarian's grammar.
+
+### 5.5 The database actually used: SQLite (PostgreSQL-ready)
+
+**English.** Development uses a single file, `backend/transitionproof.db` — zero installation, and
+a fresh file per test. Production is one setting away: `DATABASE_URL=postgresql+psycopg://...`.
+The code avoids dialect-specific SQL, and `PRAGMA foreign_keys=ON` makes SQLite enforce FKs like
+PostgreSQL.
+
+**Kannada.** ಅಭಿವೃದ್ಧಿಗೆ SQLite ಒಂದು ಫೈಲ್ - install ಬೇಕಿಲ್ಲ, test ಗೆ ಹೊಸ ಫೈಲ್. Production ಗೆ
+`DATABASE_URL` ಒಂದೇ ಬದಲಾಯಿಸಿದರೆ ಸಾಕು. SQLite ನಲ್ಲಿ foreign key ಗೆ PRAGMA ಬೇಕು.
+
+**Code** (`db/session.py`): `cursor.execute("PRAGMA foreign_keys=ON")`
+
+**Real world.** Practising driving in an empty car park (SQLite) before the motorway
+(PostgreSQL) — same controls, fewer consequences.
+
+### 5.6 Alembic (migrations)
+
+**English.** Version control for the database schema. Each revision has `upgrade()` and
+`downgrade()`; `alembic history` shows the chain, `alembic current` where you are, `alembic check`
+whether the models and the database disagree.
+
+**Kannada.** Database ರಚನೆಗೆ version control. ಪ್ರತಿ revision ಗೆ `upgrade()` ಮತ್ತು `downgrade()`.
+`alembic check` ಮಾಡೆಲ್ ಮತ್ತು database ಬೇರೆಯಾಗಿದೆಯೇ ಎಂದು ಹೇಳುತ್ತದೆ.
+
+**Code:** 4 revisions, `<base> -> 754cf27ad3bb -> 094be2909f41 -> b7c41d9f2ae3 -> dc4239208469`.
+
+**Real world.** Git for the table structure. Without it, "why does the staging database have a
+column production lacks?" has no answer.
+
+### 5.7 JWT
+
+**English.** A signed token in three dot-separated parts. The server verifies the signature and
+reads claims without storing a session. Here the token proves *identity*; the role is re-read from
+the database so revocation is immediate.
+
+**Kannada.** JWT ಎಂದರೆ signed token - header.payload.signature. Server session ಇಟ್ಟುಕೊಳ್ಳಬೇಕಿಲ್ಲ.
+ನಮ್ಮಲ್ಲಿ token ಗುರುತು ಮಾತ್ರ ಹೇಳುತ್ತದೆ; role ಅನ್ನು database ನಿಂದ ಓದುತ್ತೇವೆ.
+
+**Code** (`core/security.py`):
+```python
+"sub": str(subject), "jti": uuid.uuid4().hex, "exp": int(expires_at.timestamp()),
+"iss": settings.jwt_issuer, "aud": settings.jwt_audience, "type": "access"
+```
+**Real world.** A signed event wristband: security can verify it without phoning the organiser, and
+a cancelled wristband can still be refused at the door if the list is checked.
+
+### 5.8 RBAC
+
+**English.** Permissions attached to roles. This project has two dimensions: the global role is a
+ceiling, project ownership/membership is the door. `ADMIN` everything, `ENGINEER` own/assigned
+projects, `VIEWER` read-only.
+
+**Kannada.** Role ಗೆ ಅನುಮತಿ. ಇಲ್ಲಿ ಎರಡು ಆಯಾಮ - ಜಾಗತಿಕ role (ಮೇಲ್ಛಾವಣಿ) ಮತ್ತು project ಪ್ರವೇಶ
+(ಬಾಗಿಲು). ಎರಡೂ ಇದ್ದರೆ ಮಾತ್ರ ಕೆಲಸ.
+
+**Code** (`core/deps.py`):
+```python
+EngineerUser = Annotated[User, Depends(require_roles(UserRole.ADMIN, UserRole.ENGINEER))]
+```
+**Real world.** A hospital: your badge says "nurse" (role), but you still cannot open another
+ward's medicine cabinet (project access).
+
+### 5.9 CRUD
+
+**English.** Create, Read, Update, Delete. Every resource here has all four, plus rules: a project
+cannot skip the lifecycle, evidence metadata can only change two fields, deletes are admin-only.
+
+**Kannada.** ಸೃಷ್ಟಿ, ಓದು, ಬದಲಾವಣೆ, ಅಳಿಸುವಿಕೆ. ಇಲ್ಲಿ ಪ್ರತಿ resource ಗೂ ನಾಲ್ಕೂ ಇವೆ, ಜೊತೆಗೆ ನಿಯಮ -
+project lifecycle ದಾಟಲಾಗದು, evidence ನಲ್ಲಿ ಎರಡು field ಮಾತ್ರ ಬದಲಾಯಿಸಬಹುದು.
+
+**Code:** `POST/GET/PUT/DELETE /api/v1/projects/{id}` and the same shape for evidence.
+
+**Real world.** A spreadsheet you can add rows to, filter, edit and delete — except here every
+change is permission-checked and auditable.
+
+### 5.10 Foreign keys
+
+**English.** A column that must reference an existing row. `evidence.project_id` references
+`migration_projects.id` with `ON DELETE CASCADE`; `evidence.uploaded_by` references `users.id`
+with `ON DELETE RESTRICT`.
+
+**Kannada.** ಇನ್ನೊಂದು table ನ id ಅನ್ನು ಸೂಚಿಸುವ column. Project ಅಳಿಸಿದರೆ evidence ಸಹ ಹೋಗುತ್ತದೆ
+(CASCADE); evidence ಇರುವ user ಅಳಿಸಲಾಗದು (RESTRICT).
+
+**Code** (`models/evidence.py`):
+```python
+project_id: Mapped[int] = mapped_column(ForeignKey("migration_projects.id", ondelete="CASCADE"))
+uploaded_by: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"))
+```
+**Real world.** A passport number on a visa application: it must match a real passport, and the
+passport record cannot simply vanish.
+
+### 5.11 Relationships
+
+**English.** How Python walks from a row to its neighbours. `evidence.project`, `evidence.uploader`,
+`project.evidence`. `lazy="joined"` loads the neighbour in the same query to avoid N+1.
+
+**Kannada.** ಒಂದು ಸಾಲಿನಿಂದ ಇನ್ನೊಂದಕ್ಕೆ ಹೋಗುವ ದಾರಿ. `lazy="joined"` ಇಲ್ಲದಿದ್ದರೆ 50 ಸಾಲಿಗೆ 50
+ಹೆಚ್ಚುವರಿ query ಹೋಗುತ್ತದೆ (N+1).
+
+**Code:** `uploader: Mapped[User] = relationship("User", foreign_keys=[uploaded_by], lazy="joined")`
+
+**Real world.** A contact list where each entry already shows the company name — instead of you
+phoning the company for every row.
+
+### 5.12 File uploads
+
+**English.** A request whose body is bytes, with a filename and a Content-Type chosen by the client.
+Validation happens before storage; storage happens before the database row; the row is deleted if
+the file cannot be committed.
+
+**Kannada.** ಫೈಲ್ ಬೈಟ್‌ಗಳು request body ನಲ್ಲಿ ಹೋಗುತ್ತವೆ, ಜೊತೆಗೆ client ಕೊಟ್ಟ ಹೆಸರು ಮತ್ತು type.
+ಮೊದಲು ಪರಿಶೀಲನೆ, ಆಮೇಲೆ storage, ಕೊನೆಗೆ database ಸಾಲು.
+
+**Code** (`api/v1/evidence.py`): `file: UploadFile = File(...)` → `stream=file.file`.
+
+**Real world.** Airport security: check the bag, then load it, then print the manifest. If loading
+fails, the bag does not stay on the tarmac.
+
+### 5.13 Local storage
+
+**English.** Bytes on the same disk as the application, under `backend/storage/evidence/<project_id>/<uuid><ext>`,
+outside anything the web server serves. The user's filename never becomes a path.
+
+**Kannada.** ಅದೇ ಡಿಸ್ಕ್‌ನಲ್ಲಿ, web server serve ಮಾಡದ folder ನಲ್ಲಿ. ಬಳಕೆದಾರರ ಹೆಸರು ಎಂದಿಗೂ path
+ಆಗುವುದಿಲ್ಲ - random UUID ಮಾತ್ರ.
+
+**Code** (`services/storage.py`): `key = f"{project_id}/{uuid4().hex}{extension}"`
+
+**Real world.** A hotel keeps your luggage in a locked room with a numbered tag — the number, not
+your name, is what the staff handle.
+
+### 5.14 SHA-256
+
+**English.** A 64-character fingerprint of bytes. Same bytes → same fingerprint; one changed byte →
+different fingerprint; you cannot reverse it. Used for duplicate detection, provenance and
+integrity. Not used for passwords (that is Argon2id).
+
+**Kannada.** ಬೈಟ್‌ಗಳ ಬೆರಳಚ್ಚು - 64 ಅಕ್ಷರ. ಒಂದು ಬೈಟ್ ಬದಲಾದರೂ ಸಂಪೂರ್ಣ ಬದಲಾಗುತ್ತದೆ. Duplicate ಪತ್ತೆ,
+ಸಾಕ್ಷಿ, integrity ಗೆ ಬಳಸುತ್ತೇವೆ. Password ಗೆ ಅಲ್ಲ.
+
+**Code** (`services/storage.py`): `digest = hashlib.sha256()` … `digest.update(chunk)`
+then `StoredObject(..., checksum=digest.hexdigest())`.
+
+**Real world.** A tamper-evident seal on a medicine bottle: identical contents give an identical
+seal, and any opening is obvious.
+
+### 5.15 Git and GitHub
+
+**English.** Git records snapshots of the project; GitHub hosts them. A `.gitignore` is the
+boundary of what may be published. This repository was initialised at `transitionproof/` because
+the parent folder is an unrelated personal repository.
+
+**Kannada.** Git snapshot ಇಡುತ್ತದೆ, GitHub ಅದನ್ನು host ಮಾಡುತ್ತದೆ. `.gitignore` ಯಾವುದು publish
+ಆಗಬಾರದು ಎಂದು ಹೇಳುತ್ತದೆ. ಇಲ್ಲಿ `transitionproof/` ಒಳಗೆ ಹೊಸ repo ಮಾಡಲಾಗಿದೆ.
+
+**Code** (`.gitignore`): `.env`, `*.db`, `backend/storage/`, `.venv/`.
+
+**Real world.** A filing cabinet with a shredder list: some papers go to the archive, some must
+never leave the room.
+
+### 5.16 Testing with Pytest
+
+**English.** Tests are functions named `test_*`; fixtures provide ready-made objects (`db_session`,
+`client`, `admin_client`, `make_user`). Each test gets its own SQLite file and its own storage
+folder, so tests cannot affect each other or your real data.
+
+**Kannada.** `test_` ಎಂಬ ಹೆಸರಿನ function ಗಳು. Fixtures ಸಿದ್ಧ ವಸ್ತುಗಳನ್ನು ಕೊಡುತ್ತವೆ. ಪ್ರತಿ test ಗೆ
+ಸ್ವಂತ database ಫೈಲ್ ಮತ್ತು storage folder - ಒಂದು test ಇನ್ನೊಂದಕ್ಕೆ ತೊಂದರೆ ಕೊಡುವುದಿಲ್ಲ.
+
+**Code** (`tests/conftest.py`): `isolated_storage` autouse fixture.
+
+**Real world.** Crash-test dummies instead of passengers: you test the failure on something
+replaceable.
+
+### 5.17 Security (the whole picture in this project)
+
+**English.** Argon2id passwords; JWT with an algorithm allow-list, issuer/audience/type checks and
+a `jti` deny-list; role read from the database; two-dimensional authorisation; 404 instead of 403;
+`extra="forbid"` on inputs; whitelist response schemas; upload validation by bytes; generated
+storage names; `attachment` + `nosniff` downloads; no secret in the repository.
+
+**Kannada.** ಒಂದೇ ಒಂದು ರಕ್ಷಣೆ ಸಾಲದು. Password hash, JWT ಪರಿಶೀಲನೆ, role + project ಎರಡೂ ಗೇಟ್,
+404 ಮೂಲಕ ಮಾಹಿತಿ ಮರೆಮಾಡುವುದು, ಬೈಟ್ ಪರಿಶೀಲನೆ, random storage ಹೆಸರು - ಎಲ್ಲವೂ ಸೇರಿ ರಕ್ಷಣೆ.
+
+**Code:** see §4.7–§4.12.
+
+**Real world.** A bank branch: locked door, guard, teller authorisation, and a receipt that hides
+the vault code — not just one of those.
+
+### 5.18 API integration (frontend ↔ backend) — **planned, not implemented**
+
+**English.** The contract exists and is testable; the client does not. A future React screen will
+call `POST /api/v1/projects/{id}/evidence` with `FormData`, read `items`/`total` from the list
+endpoint, and treat `401` as "log in again", `403` as "not permitted", `404` as "gone", `409` as
+"already uploaded".
+
+**Kannada.** ಒಪ್ಪಂದ ಸಿದ್ಧವಿದೆ, client ಇನ್ನೂ ಇಲ್ಲ. React page ಬಂದಾಗ `FormData` ಮೂಲಕ upload
+ಮಾಡುತ್ತದೆ, `items`/`total` ಓದುತ್ತದೆ, 401/403/404/409 ಗಳಿಗೆ ಬೇರೆ ಬೇರೆ ಪ್ರತಿಕ್ರಿಯೆ ಕೊಡುತ್ತದೆ.
+
+**Code:** the only consumer today is `backend/tests/test_evidence.py` (HTTPX `TestClient`).
+
+**Real world.** A published electrical standard: sockets and plugs are specified, but the appliance
+is not built yet. The standard is still useful — and it is what stops the appliance from melting.
+---
+
+## 6. Windows PowerShell runbook (clone → push)
+
+Every command below is Windows PowerShell 7 (also works in 5.1 unless noted), from any directory.
+
+### 6.1 Clone and open
+
+```powershell
+cd C:\Users\divakar v\Projects
+git clone https://github.com/Divakar-v-cse/TransitionProof.git
+cd TransitionProof
+code .
+```
+
+Expected:
+```
+Cloning into 'TransitionProof'...
+remote: Enumerating objects: 100, done.
+Receiving objects: 100% (100/100), done.
+```
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `Repository not found` | private repo + no auth, or typo | sign in with `gh auth login`, or check the URL |
+| `code` is not recognised | VS Code CLI not on PATH | open VS Code → Command Palette → "Shell Command: Install 'code' command in PATH" |
+
+### 6.2 Create the virtual environment and install
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+```
+
+Expected:
+```
+Successfully installed fastapi-0.165.0 sqlalchemy-2.1.9 pydantic-2.14.4 alembic-1.20.1 ...
+```
+
+Activating (`\.venv\Scripts\Activate.ps1`) is convenient but optional; calling
+`.\.venv\Scripts\python.exe` directly avoids the execution-policy problem entirely.
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `running scripts is disabled on this system` | execution policy blocks `Activate.ps1` | use `.\.venv\Scripts\python.exe -m ...`, or `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` |
+| `Could not find a version that satisfies` | no network / wrong Python | check `python --version` (3.11+) |
+| `error: Microsoft Visual C++ 14.0 required` | a wheel-less dependency | use Python 3.12 (all wheels published) |
+
+### 6.3 Configure environment variables
+
+```powershell
+cd ..
+Copy-Item .env.example .env
+# generate a real signing key and paste it into SECRET_KEY=
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+notepad .env
+```
+
+Expected `.env` (the parts that matter):
+```
+DATABASE_URL=sqlite:///./transitionproof.db
+SECRET_KEY=<the 64-character value you just generated>
+MAX_UPLOAD_SIZE_MB=10
+STORAGE_DIR=./storage
+```
+
+Verify:
+```powershell
+cd backend
+.\.venv\Scripts\python.exe check_setup.py
+```
+
+Expected: every line `[PASS]`, ending with
+`No blocking problems. 0 warning(s). Environment is ready for Phase 2.`
+
+`.env` is git-ignored. Confirm it:
+```powershell
+git check-ignore -v .env
+```
+Expected: `.gitignore:6:.env    .env`
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `[FAIL] SECRET_KEY is still the placeholder` | `.env` not edited | paste the generated key |
+| `[FAIL] .env file not found` | copied to the wrong folder | `.env` goes **beside** `.gitignore` (project root) |
+
+### 6.4 Migrations
+
+```powershell
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\alembic.exe current
+.\.venv\Scripts\alembic.exe history
+.\.venv\Scripts\alembic.exe check
+```
+
+Expected:
+```
+dc4239208469 (head)
+b7c41d9f2ae3 -> dc4239208469 (head), evidence table
+...
+No new upgrade operations detected.
+```
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `Can't locate revision identified by '...'` | stale `alembic_version` row | inspect, then `alembic stamp head` **only** if the schema truly matches |
+| `table ... already exists` | `create_all` ran first | delete the dev `.db` (dev only) and re-run `upgrade head` |
+| `No such file: alembic.ini` | wrong folder | run from `backend/` |
+
+### 6.5 Start the backend
+
+```powershell
+cd C:\Users\divakar v\Projects\TransitionProof
+powershell -ExecutionPolicy Bypass -File .\scripts\run-backend.ps1
+# or a different port / no auto-reload
+powershell -ExecutionPolicy Bypass -File .\scripts\run-backend.ps1 -Port 8001 -NoReload
+```
+
+Expected:
+```
+Starting TransitionProof API
+  Swagger UI : http://127.0.0.1:8000/docs
+  Health     : http://127.0.0.1:8000/health
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+```
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health | ConvertTo-Json -Depth 4
+```
+
+Expected: `"status": "ok"` and a `checks` array with `application`, `configuration`, `storage`,
+`database` all `ok`.
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `[Errno 10048]` / `address already in use` | previous server still bound | `Get-NetTCPConnection -LocalPort 8000 \| Select-Object OwningProcess`, then `Stop-Process -Id <pid>` |
+| `503` with `storage` degraded | storage folder missing | `New-Item -ItemType Directory -Force backend\storage` |
+| server restarts in a loop (`--reload`) | a syntax error on save | read the traceback in the terminal; `-NoReload` to see it once |
+
+### 6.6 Frontend
+
+**There is no frontend to start.** `frontend/` contains only `README.md`; there is no
+`package.json`, no Vite, no `npm run dev`. Commands that would apply once Phase 11 exists:
+
+```powershell
+cd frontend
+npm install
+npm run dev          # http://127.0.0.1:5173
+```
+Do not run these today: npm will fail with `ENOENT: no such file or directory, open
+'...\package.json'`, which is the honest state of the project, not a bug in your setup.
+
+### 6.7 Run the tests
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+Expected (executed at audit time):
+```
+209 passed in 57.83s
+```
+
+Useful variants:
+```powershell
+.\.venv\Scripts\python.exe -m pytest tests\test_evidence.py -q      # 61 passed
+.\.venv\Scripts\python.exe -m pytest -k "evidence and permission" -q
+.\.venv\Scripts\python.exe -m pytest --collect-only -q             # 209 tests collected
+.\.venv\Scripts\ruff.exe check .                                   # All checks passed!
+```
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `fixture 'admin_client' not found` | running a test file outside `tests/` | run from `backend/` |
+| tests pass but real uploads 422 | client sends a wrong specific MIME type | see §2 Phase 6 error 1 |
+| `pytest: command not found` | venv not used | `.\.venv\Scripts\python.exe -m pytest` |
+
+### 6.8 Git status, commit, push
+
+```powershell
+cd C:\Users\divakar v\Projects\TransitionProof
+git status
+git status --short
+git diff
+```
+
+Expected after a clean checkout: `nothing to commit, working tree clean`.
+
+```powershell
+git add -A
+git status --short          # read this before committing
+git commit -m "Describe what changed and why"
+git push
+```
+
+Expected:
+```
+[main 1a2b3c4] Describe what changed and why
+ 3 files changed, 120 insertions(+), 4 deletions(-)
+Enumerating objects: 7, done.
+To https://github.com/Divakar-v-cse/TransitionProof.git
+   2677c0d..1a2b3c4  main -> main
+```
+
+**Before every commit, run this one-liner** — it must print nothing:
+
+```powershell
+git status --porcelain | Select-String -Pattern "\.env$|\.db$|storage/|\.venv/"
+```
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `Authentication failed` on push | no cached credential | `gh auth login` (browser flow) — never paste a token into chat |
+| `Updates were rejected because the remote contains work you do not have` | remote moved ahead | `git pull --rebase` then push; read the diff first |
+| `refusing to allow an OAuth App to create or update workflow` | token lacks `workflow` scope | `gh auth refresh -s workflow` |
+| a `.db` or `.env` appears in `git status` | `.gitignore` edited | restore the ignore rule; never `git add -f` it |
+---
+
+## 7. Interview preparation
+
+100 questions: 30 beginner, 30 intermediate, 20 advanced, 20 on the actual code.
+Each answer is stated in the context of **this** project, then one Kannada line.
+
+### 7.1 Thirty beginner questions
+
+**1. What is an API?**
+A contract that lets one program ask another for work over HTTP. TransitionProof's API is the
+`/api/v1/*` surface documented at `/docs`.
+*Kannada:* API ಎಂದರೆ ಎರಡು programs ನಡುವಿನ ಒಪ್ಪಂದ - ಇಲ್ಲಿ `/api/v1/*` endpoints.
+
+**2. What is HTTP and what are methods?**
+The protocol browsers and servers speak. Methods name the intent: `GET` read, `POST` create,
+`PUT` update, `DELETE` remove.
+*Kannada:* HTTP ಎಂದರೆ browser ಮತ್ತು server ನಡುವಿನ ಭಾಷೆ; method ಉದ್ದೇಶ ಸೂಚಿಸುತ್ತದೆ.
+
+**3. What does status code 201 mean, and 204?**
+201 = created, and the body returns the new resource. 204 = done, with deliberately no body
+(evidence delete).
+*Kannada:* 201 ಸೃಷ್ಟಿ, 204 ಯಶಸ್ವಿ ಅಳಿಸುವಿಕೆ (body ಇಲ್ಲ).
+
+**4. Difference between 401 and 403?**
+401 = "I do not know who you are" (missing/expired/revoked token). 403 = "I know you, but this
+role may not do it."
+*Kannada:* 401 ಗುರುತು ಗೊತ್ತಿಲ್ಲ, 403 ಗುರುತು ಗೊತ್ತು ಆದರೆ ಅನುಮತಿ ಇಲ್ಲ.
+
+**5. What is JSON?**
+A text format of objects, arrays and scalars. Every non-file response here is JSON, including the
+error envelope.
+*Kannada:* JSON ಎಂದರೆ text ರೂಪದ data ರಚನೆ; ಎಲ್ಲಾ response ಗಳು JSON.
+
+**6. What is REST?**
+A style where URLs are nouns and methods are actions, with meaningful status codes. `/projects/3/evidence`
+is a resource; `POST` creates one.
+*Kannada:* REST ನಲ್ಲಿ URL ವಸ್ತು, method ಕ್ರಿಯೆ, status code ಅರ್ಥ.
+
+**7. What is FastAPI and why was it chosen?**
+A Python framework that turns type hints into validation, serialisation and OpenAPI docs, with
+dependency injection built in. Chosen for automatic docs and native Pydantic validation.
+*Kannada:* FastAPI type hints ನಿಂದಲೇ validation, JSON, `/docs` ಎಲ್ಲವನ್ನೂ ಮಾಡುತ್ತದೆ.
+
+**8. What is a virtual environment?**
+An isolated Python installation per project, so dependencies do not collide. Here it is
+`backend/.venv`, invoked as `.\.venv\Scripts\python.exe`.
+*Kannada:* ಪ್ರತಿ project ಗೆ ಪ್ರತ್ಯೇಕ Python ಪರಿಸರ - dependency ಗಳು ಬೆರೆಯುವುದಿಲ್ಲ.
+
+**9. What is `pip` and what is `requirements.txt`?**
+The package installer, and the exact list of packages (with versions) it should install.
+`requirements-dev.txt` adds pytest and ruff.
+*Kannada:* pip package install ಮಾಡುತ್ತದೆ; requirements.txt ಯಾವ version ಬೇಕು ಎಂದು ಹೇಳುತ್ತದೆ.
+
+**10. What is `.env` and why is it not committed?**
+A local file of environment variables — database URL, signing key, upload limit. It holds secrets,
+so `.gitignore` excludes it and `.env.example` documents the shape.
+*Kannada:* `.env` secrets ಇಡುವ ಫೈಲ್; ಹಾಗಾಗಿ git ಗೆ ಸೇರಿಸುವುದಿಲ್ಲ.
+
+**11. Git vs GitHub?**
+Git is the local version-control tool; GitHub is a hosting service for Git repositories.
+*Kannada:* Git ಸ್ಥಳೀಯ version control, GitHub ಅದನ್ನು host ಮಾಡುವ ಸೇವೆ.
+
+**12. What is a commit?**
+A snapshot of the project plus a message, identified by a hash (`2677c0d`).
+*Kannada:* commit ಎಂದರೆ ಯೋಜನೆಯ snapshot ಮತ್ತು ಒಂದು ಸಂದೇಶ.
+
+**13. What is a branch?**
+A movable pointer to a line of commits. `main` is the default here.
+*Kannada:* branch ಎಂದರೆ commits ಸರಣಿಗೆ ತೆರೆಯುವ ದಾರಿ.
+
+**14. What do clone, pull, push do?**
+Clone copies a repository; pull brings remote commits down; push sends local commits up.
+*Kannada:* clone ನಕಲು, pull ಕೆಳಗೆ ತರುತ್ತದೆ, push ಮೇಲೆ ಕಳುಹಿಸುತ್ತದೆ.
+
+**15. What is a database migration?**
+A versioned, reviewable change to the schema, with `upgrade()` and `downgrade()`. This project has
+four, head `dc4239208469`.
+*Kannada:* migration ಎಂದರೆ schema ಬದಲಾವಣೆಯ versioned ಫೈಲ್ - upgrade ಮತ್ತು downgrade ಸಹಿತ.
+
+**16. Table, row, column?**
+A table is a kind of record (`evidence`), a row is one record, a column is one field with a type.
+*Kannada:* table ಒಂದು ರೀತಿಯ ದಾಖಲೆ, row ಒಂದು ನಮೂದು, column ಒಂದು ಕ್ಷೇತ್ರ.
+
+**17. What is a primary key?**
+The unique identifier of a row — `id`, an auto-incrementing integer here.
+*Kannada:* primary key ಪ್ರತಿ ಸಾಲನ್ನು ಪ್ರತ್ಯೇಕವಾಗಿ ಗುರುತಿಸುತ್ತದೆ.
+
+**18. What is a foreign key?**
+A column that must reference an existing row in another table. `evidence.project_id` must exist in
+`migration_projects`.
+*Kannada:* foreign key ಇನ್ನೊಂದು table ನ ಇರುವ ಸಾಲನ್ನು ಸೂಚಿಸುತ್ತದೆ.
+
+**19. SQL vs ORM?**
+SQL is the query language; an ORM (SQLAlchemy) lets you write Python that generates SQL. This
+project uses the ORM, so the same code runs on SQLite and PostgreSQL.
+*Kannada:* SQL ಭಾಷೆ, ORM ಅದನ್ನು Python ನಿಂದ ಬರೆಯಲು ಬಿಡುತ್ತದೆ.
+
+**20. What is a JWT?**
+A signed token with three parts; the server verifies the signature and reads claims without a
+stored session.
+*Kannada:* JWT signed token - server session ಇಟ್ಟುಕೊಳ್ಳದೆ ಗುರುತು ಪರಿಶೀಲಿಸಬಹುದು.
+
+**21. Hashing vs encryption?**
+Hashing is one-way (passwords — you verify by hashing the attempt); encryption is reversible with a
+key (you need the data back).
+*Kannada:* hash ಒಂದೇ ದಿಕ್ಕು, encryption ಹಿಂತಿರುಗಿಸಬಹುದು.
+
+**22. Why Argon2id and not SHA-256 for passwords?**
+SHA-256 is designed to be fast; Argon2id is memory-hard and slow, so guessing is expensive.
+*Kannada:* SHA-256 ವೇಗವಾಗಿದೆ (ಅದು password ಗೆ ತಪ್ಪು); Argon2id ನಿಧಾನ ಮತ್ತು memory ಬೇಕು.
+
+**23. What is a role?**
+A named bundle of permissions: ADMIN, ENGINEER, VIEWER. It is a ceiling, not a key.
+*Kannada:* role ಎಂದರೆ ಅನುಮತಿಗಳ ಗುಂಪು - ಇದು ಮೇಲ್ಛಾವಣಿ ಮಾತ್ರ.
+
+**24. What is CORS?**
+A browser rule about which origins may call the API; the server answers with
+`Access-Control-Allow-Origin`. Configured for `localhost:5173` for the future frontend.
+*Kannada:* ಯಾವ origin ಗಳು API ಕರೆಯಬಹುದು ಎಂಬ browser ನಿಯಮ.
+
+**25. What is middleware?**
+Code that wraps every request — here it assigns a request id, times the call and logs one line.
+*Kannada:* middleware ಪ್ರತಿ request ಸುತ್ತ ಹೋಗುವ code (request id, time, log).
+
+**26. Path parameter vs query parameter?**
+Path identifies a resource (`/evidence/12`); query modifies a read (`?limit=2&category=other`).
+*Kannada:* path resource ಗುರುತಿಸುತ್ತದೆ, query ಫಲಿತಾಂಶವನ್ನು ಸೀಮಿತಗೊಳಿಸುತ್ತದೆ.
+
+**27. What is a file upload, technically?**
+An HTTP request whose body carries bytes plus a client-chosen filename and Content-Type, usually
+as `multipart/form-data`.
+*Kannada:* ಬೈಟ್‌ಗಳು + client ಕೊಟ್ಟ ಹೆಸರು/type ಹೋಗುವ request.
+
+**28. What is SHA-256 used for here?**
+The fingerprint of stored bytes: duplicate detection, provenance in reports, and integrity checks.
+*Kannada:* ಬೈಟ್‌ಗಳ ಬೆರಳಚ್ಚು - duplicate, ಸಾಕ್ಷಿ, integrity ಗೆ.
+
+**29. What is a unit test vs an integration test?**
+A unit test exercises one function in isolation; an integration test exercises the whole stack
+(HTTP → router → service → database). Most tests here are integration tests via `TestClient`.
+*Kannada:* unit test ಒಂದು function, integration test ಇಡೀ ದಾರಿ (HTTP ನಿಂದ database ವರೆಗೆ).
+
+**30. What is a fixture in pytest?**
+A reusable setup provided by parameter name — `client` gives a test HTTP client, `make_user` gives
+a user with a chosen role.
+*Kannada:* fixture ಎಂದರೆ ಸಿದ್ಧ ಸೆಟಪ್ - ಹೆಸರು ಬರೆದರೆ pytest ಅದನ್ನು ಕೊಡುತ್ತದೆ.
+
+### 7.2 Thirty intermediate questions
+
+**31. How does a request travel through this application?**
+Middleware → dependency (auth, role) → router function → service → ORM → database, then back up
+through the response model; errors short-circuit into the envelope at any point.
+*Kannada:* middleware → auth dependency → router → service → ORM → database, ನಂತರ ಹಿಂತಿರುಗಿ.
+
+**32. Why is the session created per request, not per module?**
+A shared session leaks state between users and holds a connection forever. `get_db` yields one
+session per request and closes it in `finally`.
+*Kannada:* ಪ್ರತಿ request ಗೆ ಒಂದು session - ಬೇರೆ ಬೇರೆ users ನಡುವೆ state ಸೋರುವುದಿಲ್ಲ.
+
+**33. What does `expire_on_commit=False` change?**
+After commit, loaded attributes stay readable, so a response model can access `project.id` without
+another `SELECT` or a `DetachedInstanceError`.
+*Kannada:* commit ನಂತರವೂ object ನ ಬೆಲೆಗಳು ಓದಲು ಸಿಗುತ್ತವೆ.
+
+**34. Why `lazy="joined"` on `owner` and `uploader`?**
+To avoid N+1: listing 50 rows would otherwise fire 50 extra queries for usernames.
+*Kannada:* N+1 ತಪ್ಪಿಸಲು - ಇಲ್ಲದಿದ್ದರೆ ಪ್ರತಿ ಸಾಲಿಗೂ ಹೆಚ್ಚುವರಿ query.
+
+**35. Why is visibility a SQL predicate rather than a Python filter?**
+Because `total` must count only what the caller may see; filtering after `LIMIT` would report a
+page of 50 out of 1000 while the caller can see 3.
+*Kannada:* `total` ಸರಿಯಾಗಿರಬೇಕಾದರೆ ಫಿಲ್ಟರ್ SQL ನಲ್ಲೇ ಇರಬೇಕು.
+
+**36. Why 404 instead of 403 for an invisible project?**
+A 403 confirms the object exists — an existence oracle that enables enumeration.
+*Kannada:* 403 ಕೊಟ್ಟರೆ "ಇದೆ" ಎಂದು ತಿಳಿಯುತ್ತದೆ; ಹಾಗಾಗಿ 404.
+
+**37. What exactly makes duplicate evidence impossible?**
+`UNIQUE(project_id, checksum)` in the database. The service pre-check only produces a nicer
+message; two concurrent uploads can both pass it.
+*Kannada:* database ನ unique constraint ನಿಜವಾದ ಖಾತರಿ; service check ಸಂದೇಶಕ್ಕಷ್ಟೇ.
+
+**38. Why is the checksum computed during the write?**
+So the file is read once. It also means duplicate detection can only happen after the write, which
+is why the "delete the new copy" branch is mandatory.
+*Kannada:* ಫೈಲ್ ಒಮ್ಮೆ ಮಾತ್ರ ಓದಲಾಗುತ್ತದೆ; ಹಾಗಾಗಿ duplicate ಪರಿಶೀಲನೆ ಬರೆದ ಮೇಲೆ.
+
+**39. Why is the size limit enforced inside the copy loop?**
+A client can lie about `Content-Length`. Counting bytes while writing means a 5 GB upload stops at
+10 MB instead of filling the disk first.
+*Kannada:* client ಸುಳ್ಳು ಹೇಳಬಹುದು; ಬರೆಯುವಾಗಲೇ ಎಣಿಸಿದರೆ ಡಿಸ್ಕ್ ತುಂಬುವುದಿಲ್ಲ.
+
+**40. Why delete the file when the insert fails?**
+There is no transaction across a filesystem and a database. A file with no row is an orphan no API
+call can reach.
+*Kannada:* database ಮತ್ತು disk ಒಂದೇ transaction ಅಲ್ಲ; ಆದ್ದರಿಂದ ಫೈಲ್ ಅಳಿಸಬೇಕು.
+
+**41. Why row-first on delete?**
+If the byte deletion fails you have an invisible orphan; if the row survived after the bytes were
+gone you would advertise evidence nobody can download.
+*Kannada:* ಸಾಲು ಮೊದಲು - ಕಾಣದ orphan ಒಳ್ಳೆಯದು, ಸುಳ್ಳು ಭರವಸೆ ಕೆಟ್ಟದು.
+
+**42. What does `Content-Disposition: attachment` prevent?**
+The browser rendering the file in the app's origin — an uploaded HTML or SVG could otherwise run
+script against your session.
+*Kannada:* browser ಫೈಲ್ ತೋರಿಸದೆ save ಮಾಡುತ್ತದೆ - stored XSS ತಪ್ಪುತ್ತದೆ.
+
+**43. Why `X-Content-Type-Options: nosniff`?**
+It stops the browser guessing a different type than declared and executing the bytes.
+*Kannada:* browser type ಊಹಿಸಿ execute ಮಾಡದಂತೆ ತಡೆಯುತ್ತದೆ.
+
+**44. Why is `storage_key` excluded from the response?**
+A response schema is a whitelist; an undeclared field cannot serialise. Knowing the layout would
+let a client reason about the disk, and it is useless to them.
+*Kannada:* response schema whitelist - storage path ಎಂದಿಗೂ ಹೊರಗೆ ಹೋಗುವುದಿಲ್ಲ.
+
+**45. Why `extra="forbid"` on the update schema?**
+So sending `checksum` is a 422, not a silently ignored field. Silently ignoring teaches the client
+that the change worked.
+*Kannada:* ಹೆಚ್ಚುವರಿ field ಕಳುಹಿಸಿದರೆ 422 - ಮೌನವಾಗಿ ನಿರ್ಲಕ್ಷಿಸುವುದಿಲ್ಲ.
+
+**46. What is IDOR and where is it blocked?**
+Insecure Direct Object Reference: acting on an id without checking permission.
+`get_evidence_for_view` authorises against the evidence's **project**.
+*Kannada:* id ಬದಲಿಸಿ ಇನ್ನೊಬ್ಬರ data ನೋಡುವುದು; ಇಲ್ಲಿ project ಮೇಲೆ ಅನುಮತಿ ಪರಿಶೀಲನೆ.
+
+**47. Why re-read the role from the database?**
+A token lives an hour; if the role inside it were trusted, a demotion would be delayed. The
+dependency loads the user, so revocation and demotion are immediate.
+*Kannada:* token ಒಳಗಿನ role ನಂಬದೆ database ನಿಂದ ಓದುತ್ತೇವೆ - ಬದಲಾವಣೆ ತಕ್ಷಣ ಜಾರಿಗೆ.
+
+**48. How does logout actually work?**
+`POST /auth/logout` writes the token's `jti` to `revoked_tokens`; `get_current_user` checks that
+list on every request.
+*Kannada:* logout token ನ `jti` ಅನ್ನು deny-list ಗೆ ಸೇರಿಸುತ್ತದೆ.
+
+**49. Why is login failure identical for unknown email and wrong password?**
+To prevent account enumeration. `simulate_verification` equalises timing as well as the message.
+*Kannada:* ಯಾವ email ಇದೆ ಎಂದು ತಿಳಿಯದಂತೆ ಎರಡೂ ಒಂದೇ ರೀತಿ, ಸಮಯವೂ ಸಮ.
+
+**50. What is the state machine in Phase 5?**
+`PROJECT_STATUS_TRANSITIONS` maps each status to its legal successors; `completed` is terminal and
+admin-only. `allowed_transitions` is computed on read, never stored.
+*Kannada:* ಯಾವ ಸ್ಥಿತಿಯಿಂದ ಯಾವ ಸ್ಥಿತಿಗೆ ಹೋಗಬಹುದು ಎಂಬ ನಕ್ಷೆ; `completed` ಕೊನೆ, admin ಮಾತ್ರ.
+
+**51. Why return `allowed_transitions` instead of documenting it?**
+So a client never re-implements the graph — and cannot drift from the server's version of it.
+*Kannada:* client ತಾನೇ ನಿಯಮ ಬರೆಯಬೇಕಿಲ್ಲ, server ಹೇಳುತ್ತದೆ.
+
+**52. What is a data migration and how was Phase 5's written?**
+Autogenerate diffs schema, not meaning. Phase 5's was hand-written: add nullable columns, `UPDATE`
+each old status, backfill `owner_id`, then tighten to NOT NULL, with a real downgrade.
+*Kannada:* ಅರ್ಥ ಬದಲಾಗುವ migration ಕೈಯಿಂದ ಬರೆಯಬೇಕು - ಹಂತ ಹಂತವಾಗಿ.
+
+**53. Why `PRAGMA foreign_keys=ON`?**
+SQLite ignores foreign keys unless told otherwise, per connection — dev would accept data that
+PostgreSQL rejects.
+*Kannada:* SQLite default ಆಗಿ foreign key ಪರಿಶೀಲಿಸುವುದಿಲ್ಲ; PRAGMA ಬೇಕು.
+
+**54. Why a `BigInteger` for file size when the limit is 10 MB?**
+The column should not need a migration the day the limit changes.
+*Kannada:* ಮಿತಿ ಬದಲಾದಾಗ migration ಬೇಕಾಗಬಾರದು.
+
+**55. What does `batch_alter_table` do and why use it?**
+It emulates `ALTER TABLE` on SQLite by rebuilding the table, and keeps every later migration in one
+style.
+*Kannada:* SQLite ಗೆ `ALTER` ಇಲ್ಲ; ಇದು table ಮರುನಿರ್ಮಿಸಿ ಅದನ್ನು ಸಾಧ್ಯ ಮಾಡುತ್ತದೆ.
+
+**56. How do tests stay isolated?**
+A fresh SQLite file per test (`tmp_path`) and an autouse fixture that redirects `storage_dir` to a
+temp folder.
+*Kannada:* ಪ್ರತಿ test ಗೆ ಹೊಸ database ಫೈಲ್ ಮತ್ತು ಹೊಸ storage ಫೋಲ್ಡರ್.
+
+**57. Why does the health probe return 503?**
+503 tells a load balancer "do not send traffic, try later" — a 500 would say "this always fails".
+*Kannada:* 503 ಎಂದರೆ ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ; 500 ಎಂದರೆ ಶಾಶ್ವತ ವೈಫಲ್ಯ.
+
+**58. What is the request id for?**
+One string that ties a user-visible error to exactly one log line, so support can find the traceback.
+*Kannada:* ಒಂದು error ಗೆ ಒಂದೇ log ಸಾಲು ಸಿಗುವಂತೆ ಮಾಡುವ ಗುರುತು.
+
+**59. Where does `uploaded_by` come from?**
+The token, not the request body: `uploaded_by=actor.id`. A client cannot claim to be someone else.
+*Kannada:* token ನಿಂದ ಬರುತ್ತದೆ, body ನಿಂದ ಅಲ್ಲ.
+
+**60. What would you change first if this had real users?**
+Move the deny-list and rate limiting into shared storage (Redis), add malware scanning, and put the
+files in S3 with lifecycle rules — the interface already allows the last one.
+*Kannada:* ಮೊದಲು rate limit, malware scan, ಮತ್ತು S3 - interface ಈಗಾಗಲೇ ಸಿದ್ಧ.
+
+### 7.3 Twenty advanced questions
+
+**61. Where can this system still lose consistency, and what is the mitigation?**
+Between the commit and the byte deletion on a failed delete: the orphan file is logged
+(`evidence_file_orphaned`) and needs a reconciliation job — designed, not built.
+*Kannada:* commit ಮತ್ತು ಫೈಲ್ ಅಳಿಸುವಿಕೆ ನಡುವೆ; log ಇರುತ್ತದೆ, reconciliation job ಇನ್ನೂ ಇಲ್ಲ.
+
+**62. Two identical uploads arrive in the same millisecond. Trace it.**
+Both pass the pre-check (no row yet), both write files with different UUID keys, one insert wins,
+the other gets `IntegrityError` from `UNIQUE(project_id, checksum)`, rolls back, deletes its file,
+returns 409 `duplicate_evidence`.
+*Kannada:* ಎರಡೂ pre-check ದಾಟುತ್ತವೆ; database constraint ಒಂದನ್ನು ತಡೆಯುತ್ತದೆ, ಆ ಫೈಲ್ ಅಳಿಸಿಹೋಗುತ್ತದೆ.
+
+**63. Why is the duplicate check per project and not global?**
+The same firewall export may legitimately be evidence for two different migrations; uniqueness
+scoped to a project expresses "this proof is already attached here".
+*Kannada:* ಒಂದೇ ಫೈಲ್ ಬೇರೆ project ಗೆ ಸಾಕ್ಷಿಯಾಗಬಹುದು; ಹಾಗಾಗಿ project ಒಳಗೆ ಮಾತ್ರ unique.
+
+**64. How would you prove a stored file has not been tampered with months later?**
+Re-hash the bytes and compare with `evidence.checksum`; a mismatch means either the file or the row
+changed. A report can also name the exact hash it was based on.
+*Kannada:* ಮತ್ತೆ SHA-256 ಲೆಕ್ಕಿಸಿ ಹೋಲಿಸಿ - ಬದಲಾಗಿದ್ದರೆ ಗೊತ್ತಾಗುತ್ತದೆ.
+
+**65. Why is `iter_chunks` a generator rather than returning bytes or a path?**
+Bytes would load 10 MB into memory per request; a path is a filesystem concept that S3 cannot
+implement. A generator streams and stays portable.
+*Kannada:* ಬೈಟ್‌ಗಳು memory ತುಂಬುತ್ತವೆ, path S3 ಗೆ ಇಲ್ಲ; generator ಎರಡೂ ಸಮಸ್ಯೆ ಬಿಡಿಸುತ್ತದೆ.
+
+**66. What is the risk of `except BaseException` in `save()`?**
+It also catches `KeyboardInterrupt`/`SystemExit` — acceptable **only** because it re-raises after
+cleanup; it is there to catch `GeneratorExit` from a disconnecting client.
+*Kannada:* ಅದು ಎಲ್ಲವನ್ನೂ ಹಿಡಿಯುತ್ತದೆ, ಆದರೆ ಮತ್ತೆ raise ಮಾಡುತ್ತದೆ - ಉದ್ದೇಶ partial ಫೈಲ್ ಅಳಿಸುವುದು.
+
+**67. How does the health probe avoid becoming a second implementation of the app?**
+`services/health.py` only *measures*: a `SELECT 1`, a writability check on the storage directory,
+configuration presence. It never re-implements business logic.
+*Kannada:* ಅದು ಅಳೆಯುತ್ತದೆ ಅಷ್ಟೇ, ವ್ಯಾಪಾರ ನಿಯಮಗಳನ್ನು ಮತ್ತೆ ಬರೆಯುವುದಿಲ್ಲ.
+
+**68. What would break first at 1000 concurrent uploads?**
+The per-request session pool and the single SQLite file. Fixes: PostgreSQL, a connection pool sized
+deliberately, uploads streamed to S3 (no local disk), and a worker for scanning.
+*Kannada:* SQLite ಫೈಲ್ ಮತ್ತು session pool; PostgreSQL ಮತ್ತು S3 ಬೇಕು.
+
+**69. Why is the response schema a whitelist and the request schema a blacklist?**
+Responses must not leak new fields by accident (whitelist), while inputs must reject unexpected
+fields loudly (`extra="forbid"`).
+*Kannada:* response ನಲ್ಲಿ ಏನು ಹೋಗುತ್ತದೆ ಎಂದು ಪಟ್ಟಿ, request ನಲ್ಲಿ ಏನು ಬರಬಾರದು ಎಂದು ನಿಷೇಧ.
+
+**70. How does the design survive an S3 move without touching the service layer?**
+`StorageBackend` has four methods and no `Path`; only `get_storage()` chooses an implementation.
+*Kannada:* interface ನಾಲ್ಕು method ಮಾತ್ರ, path ಇಲ್ಲ; ಒಂದೇ factory ಬದಲಾಯಿಸಿದರೆ ಸಾಕು.
+
+**71. Why keep `completed` admin-only rather than owner-only?**
+Signing off is an accountability act, not a project-management act; separating "did the work" from
+"certified the work" is the point of the product.
+*Kannada:* ಕೆಲಸ ಮಾಡಿದವರು ಮತ್ತು ಪ್ರಮಾಣೀಕರಿಸಿದವರು ಬೇರೆ ಇರಬೇಕು.
+
+**72. What stops an engineer from editing evidence to hide a failure?**
+Only the uploader or an admin may edit metadata; the bytes and checksum are immutable
+(`extra="forbid"`); replacing a file means a new row with a new checksum, leaving the old one
+visible.
+*Kannada:* ಬೈಟ್/checksum ಬದಲಾಯಿಸಲಾಗದು; ಹೊಸ ಫೈಲ್ ಎಂದರೆ ಹೊಸ ಸಾಲು.
+
+**73. Where would audit logging go next?**
+The logger already emits structured events (`evidence_uploaded`, `evidence_deleted`,
+`evidence_access_denied`); Phase 12 turns them into an `AuditLog` table with actor, target and
+before/after.
+*Kannada:* ಈಗ log ಸಾಲುಗಳು; Phase 12 ನಲ್ಲಿ AuditLog table.
+
+**74. How do you test a 10 MB boundary without slow tests?**
+Override `settings.max_upload_size_mb` in a fixture, and test the storage-level limit separately
+with a small `max_bytes`. The live run tested the real 10 MB boundary once, by hand.
+*Kannada:* setting ಬದಲಿಸಿ ಸಣ್ಣ ಮಿತಿಯಲ್ಲಿ test ಮಾಡಿ; ನಿಜವಾದ 10 MB ಒಮ್ಮೆ ಕೈಯಿಂದ.
+
+**75. Why is `SECRET_KEY` rotation an operational problem?**
+Every issued token becomes invalid at once. The correct move is a planned re-login window, or a
+key-id scheme so old and new keys coexist briefly.
+*Kannada:* key ಬದಲಿಸಿದರೆ ಎಲ್ಲಾ token ರದ್ದು - ಯೋಜಿತ window ಬೇಕು.
+
+**76. What is the threat model for an uploaded ZIP?**
+Zip slip (`../` member paths), embedded executables, and expansion bombs. All three are checked
+before storage; extraction itself is never performed by the app.
+*Kannada:* ಮೂರು ಅಪಾಯ - path traversal, ಒಳಗಿನ executable, ಮತ್ತು zip bomb; ಮೂರೂ ಪರಿಶೀಲನೆ.
+
+**77. How would you add a new evidence category safely?**
+The enum is stored as a `VARCHAR(40)` (not a native enum), so adding a member is a Python change
+plus, if you want strict DB-level enforcement, a migration. Existing rows are unaffected.
+*Kannada:* `VARCHAR` ಆಗಿರುವುದರಿಂದ ಹೊಸ ಮೌಲ್ಯ ಸೇರಿಸುವುದು ಸುಲಭ.
+
+**78. Why `PUT` for a partial update instead of `PATCH`?**
+A deliberate simplification: the body model has all fields optional and the endpoint documents that
+only two are writable. `PATCH` would be more precise REST; the contract is explicit either way.
+*Kannada:* ಇಲ್ಲಿ PUT partial body ಸ್ವೀಕರಿಸುತ್ತದೆ - ಸರಳತೆಗಾಗಿ; PATCH ಹೆಚ್ಚು ನಿಖರ ಆಗುತ್ತಿತ್ತು.
+
+**79. What is the biggest hidden assumption in the upload path?**
+That `UploadFile` is seekable — Starlette spools multipart parts to a temporary file above a
+threshold, which is why `seek(0)` works. A truly streaming-only source would need buffering.
+*Kannada:* `seek(0)` ಕೆಲಸ ಮಾಡುತ್ತದೆ ಎಂಬ ಊಹೆ - Starlette ಫೈಲ್ ಅನ್ನು ತಾತ್ಕಾಲಿಕವಾಗಿ ಇಡುತ್ತದೆ.
+
+**80. If you had one more week, what would you build and why?**
+The evidence list/upload UI (smallest path to a demo someone can click) and the reconciliation job
+for orphaned files (the only known consistency gap).
+*Kannada:* UI ಮತ್ತು orphan ಫೈಲ್ ಸ್ವಚ್ಛಗೊಳಿಸುವ job.
+
+### 7.4 Twenty questions on this actual code
+
+**81. Which file decides the HTTP status for a business failure?**
+`app/core/errors.py` — each `AppError` subclass declares `status_code` and `code`; the handler maps
+them.
+*Kannada:* `errors.py` ನಲ್ಲಿ ಪ್ರತಿ error class ತನ್ನ status ಮತ್ತು code ಹೇಳುತ್ತದೆ.
+
+**82. Where is "evidence can only be edited by its uploader" implemented, and why there?**
+`services/evidence.py::_require_metadata_editor`. It cannot be a dependency: a dependency sees the
+token and the path, not which row the id points at.
+*Kannada:* service ನಲ್ಲಿ, ಏಕೆಂದರೆ dependency ಗೆ ಯಾವ ಸಾಲು ಎಂದು ಗೊತ್ತಿಲ್ಲ.
+
+**83. What prevents a client from writing `storage_key`?**
+`class EvidenceRead(BaseModel)` does not declare it — a response schema only serialises declared
+fields.
+*Kannada:* response model ನಲ್ಲಿ field ಇಲ್ಲದಿದ್ದರೆ ಅದು ಹೊರಗೆ ಹೋಗುವುದಿಲ್ಲ.
+
+**84. Which two settings control uploads, and where are they read?**
+`storage_dir` and `max_upload_size_mb` in `core/config.py`; read via `settings.absolute_storage_dir`
+and `settings.upload_limit_bytes` by storage, the validator and the health probe.
+*Kannada:* ಎರಡು settings - ಸ್ಟೋರೇಜ್ path ಮತ್ತು ಗರಿಷ್ಠ ಗಾತ್ರ.
+
+**85. What does `test_checksum_is_the_sha256_of_the_stored_bytes` actually assert?**
+That hashing the file read back from storage equals the `checksum` in the response — the claim is
+checked against bytes, not against itself.
+*Kannada:* ಸಂಗ್ರಹಿಸಿದ ಫೈಲ್ ಅನ್ನು ಮತ್ತೆ hash ಮಾಡಿ response ನ checksum ಗೆ ಹೋಲಿಸುತ್ತದೆ.
+
+**86. Where would a new file type be added, and what else must change?**
+`FILE_TYPES` in `services/file_validation.py`, plus a test for acceptance and one for the
+signature-mismatch case. Nothing else needs to know.
+*Kannada:* `FILE_TYPES` ಒಂದೇ ಸ್ಥಳ, ಜೊತೆಗೆ test.
+
+**87. How does the list response know the uploader's username?**
+`Evidence.uploader` relationship with `lazy="joined"`, read by
+`schemas/evidence.py::evidence_to_read`.
+*Kannada:* `uploader` relationship `joined` ಆಗಿದೆ, ಹಾಗಾಗಿ ಹೆಚ್ಚುವರಿ query ಇಲ್ಲ.
+
+**88. Why does `delete_project` collect storage keys before deleting?**
+`ON DELETE CASCADE` removes the evidence rows, and with them the only record of where the bytes
+are. Collect first, delete rows, then delete files.
+*Kannada:* cascade ಸಾಲುಗಳನ್ನು ಅಳಿಸುತ್ತದೆ; keys ಮೊದಲು ಸಂಗ್ರಹಿಸಬೇಕು.
+
+**89. Difference between `get_project_for_view` and `get_project_for_edit`?**
+The first raises 404 when the caller cannot see the project; the second additionally raises 403
+when the caller may see but not edit.
+*Kannada:* ಒಂದು ನೋಡಲು, ಇನ್ನೊಂದು ಬದಲಾವಣೆಗೆ - 404 ಮತ್ತು 403 ವ್ಯತ್ಯಾಸ.
+
+**90. Which test would fail first if `allowed_transitions` were stored instead of computed?**
+`test_project_status.py` walks the lifecycle and asserts the returned set after each move; a stored
+copy would go stale the moment a transition is added.
+*Kannada:* lifecycle ನಡಿಗೆಯ test - ಸಂಗ್ರಹಿಸಿದರೆ ಹಳೆಯದಾಗುತ್ತದೆ.
+
+**91. Why does `main.py` register exception handlers before the routers?**
+So anything raised later already has a handler.
+*Kannada:* ಮೊದಲು handler ಸಿದ್ಧವಾದರೆ ನಂತರ ಏನೇ ತಪ್ಪಾದರೂ ಒಂದೇ ರೂಪದಲ್ಲಿ ಉತ್ತರ ಸಿಗುತ್ತದೆ.
+
+**92. What does `enforce_token_lifetime_limit()` protect against?**
+A misconfigured `ACCESS_TOKEN_EXPIRE_MINUTES` (e.g. 100000) that would make revocation practically
+useless; startup refuses it.
+*Kannada:* ತುಂಬಾ ಉದ್ದ token ಆಯುಷ್ಯ - ಅದನ್ನು startup ನಲ್ಲೇ ತಡೆಯುತ್ತದೆ.
+
+**93. Where is `request_id` generated, and where is it used?**
+`core/middleware.py` (per request, into logs and the response header) and `core/errors.py` (into
+the error envelope).
+*Kannada:* middleware ನಲ್ಲಿ ಸೃಷ್ಟಿ, log ಮತ್ತು error body ಎರಡರಲ್ಲೂ ಬಳಕೆ.
+
+**94. What makes 61 evidence tests fast despite touching the filesystem?**
+`tmp_path` per test plus small files; the 10 MB path is simulated with a lowered setting, except
+one deliberate test of the real limit.
+*Kannada:* ಪ್ರತಿ test ಗೆ ತಾತ್ಕಾಲಿಕ ಫೋಲ್ಡರ್ ಮತ್ತು ಸಣ್ಣ ಫೈಲ್.
+
+**95. Why does `LocalFileStorage.__init__` create the root eagerly?**
+So the first upload cannot fail on a missing directory, and the health probe has something real to
+test for writability.
+*Kannada:* ಮೊದಲ upload ವಿಫಲವಾಗದಂತೆ, ಮತ್ತು health probe ಗೆ ನಿಜವಾದ ಜಾಗ.
+
+**96. How is `file_type` chosen for a ZIP sent as `application/x-zip-compressed`?**
+`spec.canonical_mime` — the table's canonical value (`application/zip`), not the client's claim.
+*Kannada:* client ಹೇಳಿದ್ದಲ್ಲ, ನಮ್ಮ ಕ್ಯಾನೊನಿಕಲ್ ಮೌಲ್ಯ.
+
+**97. Which single line, if removed, would let someone download another project's file?**
+The `can_view` check inside `get_evidence_for_view`. Every read path funnels through it, which is
+why it is one function and not three copies.
+*Kannada:* ಒಂದೇ ಸಾಲಿನ ಪರಿಶೀಲನೆ - ಎಲ್ಲಾ ಓದುವ ದಾರಿಗಳು ಅದೇ function ಮೂಲಕ.
+
+**98. What does the `evidence` table deliberately NOT contain?**
+The bytes, the original path, and any URL. It holds facts *about* the file and one opaque pointer.
+*Kannada:* ಫೈಲ್‌ನ ಬೈಟ್‌ಗಳು, path, URL - ಯಾವುದೂ ಇಲ್ಲ.
+
+**99. How does the API behave for `GET /api/v1/evidence/0`?**
+`Path(ge=1)` rejects it before any database work — 422 `validation_error`, not 404.
+*Kannada:* 0 ಅನ್ನು route ಪರಿಶೀಲನೆಯೇ ತಡೆಯುತ್ತದೆ - 422.
+
+**100. Which part of the codebase is the best example of "fail loudly"?**
+`config._reject_unsafe_production_secret` and the SQLite PRAGMA in `db/session.py`: both turn a
+silent, production-only bug into an immediate, explainable failure.
+*Kannada:* ಎರಡೂ ಸೈಲೆಂಟ್ ದೋಷವನ್ನು ತಕ್ಷಣದ ಸ್ಪಷ್ಟ ವೈಫಲ್ಯವಾಗಿ ಬದಲಾಯಿಸುತ್ತವೆ.
+
+### 7.5 How to describe this project in an interview
+
+> "TransitionProof is a backend for infrastructure-migration readiness. A team creates a project,
+> uploads the proof files the migration produced, and the platform will later verify them and
+> produce a readiness report where missing evidence is `NOT_VERIFIED`, never `PASS`.
+>
+> Six phases are built: configuration and probes, the API skeleton with a single error envelope,
+> the database layer with Alembic, authentication with Argon2id and revocable JWTs, project
+> ownership with a validated five-state lifecycle, and evidence upload with three-layer file
+> validation, SHA-256 provenance and a storage abstraction ready for S3. The suite is 209 tests,
+> all passing, and the whole thing is 97 files — no frontend yet, and I say that plainly.
+>
+> The part I would defend in review is the authorisation model: a global role is a ceiling and
+> project access is the door, both enforced in the backend, with 404 instead of 403 so ids cannot be
+> enumerated. The second part is the evidence pipeline: two stores have to agree, so every failure
+> path deletes the file it just wrote, and delete goes row-first.
+>
+> The best bug story I have is the octet-stream one: every real upload was refused while every unit
+> test passed, because PowerShell and curl label everything `application/octet-stream`. I found it
+> by running the API, not by trusting the suite."
+
+Then stop talking and let them pick a thread — §7.3 is where the interesting follow-ups live.
+
+---
+
+## 8. Testing evidence (executed, not estimated)
+
+| Command | Result |
+|---------|--------|
+| `.\.venv\Scripts\python.exe -m pytest -q` | **209 passed in 57.83s** |
+| `.\.venv\Scripts\python.exe -m pytest tests\test_evidence.py -q` | **61 passed in 25.66s** |
+| `pytest --collect-only -q` | 209 tests collected |
+| `.\.venv\Scripts\ruff.exe check .` | All checks passed! |
+| `.\.venv\Scripts\alembic.exe check` | No new upgrade operations detected. |
+| `.\.venv\Scripts\alembic.exe current` | dc4239208469 (head) |
+| `python check_setup.py` | 0 warnings, environment ready |
+
+Per module (collected counts):
+
+```
+tests/test_api_v1.py             5      tests/test_probes.py              7
+tests/test_auth.py              28      tests/test_project_ownership.py  20
+tests/test_db.py                14      tests/test_project_status.py     15
+tests/test_docs.py               4      tests/test_projects_api.py       21
+tests/test_errors.py             8      tests/test_rbac.py               14
+tests/test_evidence.py          61      tests/test_users_admin.py        12
+```
+
+Failed: **0**. Skipped: **0**. Frontend tests: **none exist** (no frontend code).
+Test database: a `tmp_path` SQLite file per test — never `transitionproof.db`.
+
+---
+
+## 9. What is not built
+
+| Item | Status | Note |
+|------|--------|------|
+| React UI (every screen) | **NOT IMPLEMENTED** | `frontend/README.md` only |
+| Verification engine, drift, risk, scoring | **NOT IMPLEMENTED** | Phases 7–10, deliberately not started |
+| PDF/CSV reports | **NOT IMPLEMENTED** | `app/reports/` is an empty package |
+| S3 backend | **NOT IMPLEMENTED** | interface ready; implementation is Phase 15 |
+| Malware / secret scanning of uploads | **NOT IMPLEMENTED** | format validation only, documented as such |
+| Orphan-file reconciliation job | **NOT IMPLEMENTED** | failures are logged, not repaired |
+| Terraform, Docker, CI | **NOT IMPLEMENTED** | `infra/terraform/README.md` only |
+| OpenAPI description text | **STALE** | `main.py` still says "Current state: Phase 4" |
+
+That last row is the kind of thing an audit exists to find. It is cosmetic (a docstring shown in
+Swagger), and it is listed here rather than quietly fixed, because changing application code was
+outside this task's instruction not to modify working code.
+
+---
+
+*End of guide. Generated from the repository at commit `2677c0d`; every command and count above was
+executed in this workspace.*
