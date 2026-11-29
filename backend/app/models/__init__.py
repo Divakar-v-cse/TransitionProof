@@ -14,6 +14,7 @@ KANNADA: ಯಾವ model ಅನ್ನು ಇಲ್ಲಿ import ಮಾಡಿಲ�
 
 from app.models.configuration import ConfigurationSnapshot, DriftRecord
 from app.models.evidence import Evidence
+from app.models.audit import AuditLog, Report
 from app.models.project import MigrationProject
 from app.models.project_member import ProjectMember
 from app.models.readiness import ReadinessAssessment
@@ -27,6 +28,8 @@ __all__ = [
     "DriftRecord",
     "Evidence",
     "MigrationProject",
+    "AuditLog",
+    "Report",
     "ProjectMember",
     "ReadinessAssessment",
     "RemediationTask",

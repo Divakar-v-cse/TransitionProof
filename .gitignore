@@ -60,3 +60,18 @@ terraform.tfvars
 .verify6/
 *.bak
 *.db.bak*
+
+# Phase 11-15 artifacts that must never be committed
+node_modules/
+frontend/dist/
+frontend/npm-install.log
+frontend/npm-install.err
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+.terraform.lock.hcl
+ci-test.db
+ci-storage/
+test-results.xml

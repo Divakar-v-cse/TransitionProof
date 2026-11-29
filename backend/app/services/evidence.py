@@ -59,6 +59,7 @@ from app.services.file_validation import (
     validate_json_document,
     validate_signature,
 )
+from app.services import audit as audit_service
 from app.services.storage import StorageError, StorageTooLargeError, get_storage
 
 logger = get_logger(__name__)
@@ -339,6 +340,16 @@ def delete_evidence(db: Session, evidence_id: int, actor: User) -> None:
 
     try:
         removed = get_storage().delete(storage_key)
+        audit_service.record(
+            db,
+            action="evidence.deleted",
+            actor=actor,
+            project_id=project_id,
+            entity_type="evidence",
+            entity_id=evidence_id,
+            description=f"Evidence {evidence_id} deleted; stored file removed={removed}.",
+            commit=True,
+        )
         logger.info(
             "evidence_deleted id=%s project_id=%s file_removed=%s by=%s",
             evidence_id,

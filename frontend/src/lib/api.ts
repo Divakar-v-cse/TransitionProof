@@ -1,0 +1,147 @@
+// One place for every HTTP call. Components never build URLs by hand: if the API moves,
+// this file moves, and the compiler finds the rest.
+const BASE = import.meta.env.VITE_API_BASE ?? "/api/v1";
+const TOKEN_KEY = "tp.access_token";
+
+export type Role = "admin" | "engineer" | "viewer";
+
+export interface User {
+  id: number;
+  username: string;
+  email: string;
+  role: Role;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface Project {
+  id: number;
+  project_name: string;
+  cloud_provider: string;
+  database_type: string;
+  application_name: string | null;
+  migration_date: string | null;
+  owner_username: string | null;
+  description: string | null;
+  status: string;
+  owner_id: number;
+  source_environment: string | null;
+  target_environment: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  details: unknown;
+  constructor(status: number, code: string, message: string, details: unknown = null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export const tokenStore = {
+  get: (): string | null => localStorage.getItem(TOKEN_KEY),
+  set: (token: string): void => localStorage.setItem(TOKEN_KEY, token),
+  clear: (): void => localStorage.removeItem(TOKEN_KEY),
+};
+
+export const UNAUTHORIZED_EVENT = "tp:unauthorized";
+
+interface RequestOptions {
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  body?: unknown;
+  query?: Record<string, string | number | boolean | undefined | null>;
+  formData?: FormData;
+  signal?: AbortSignal;
+}
+
+function buildUrl(path: string, query?: RequestOptions["query"]): string {
+  const url = `${BASE}${path}`;
+  if (!query) return url;
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") continue;
+    params.set(key, String(value));
+  }
+  const qs = params.toString();
+  return qs ? `${url}?${qs}` : url;
+}
+
+export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: "application/json" };
+  const token = tokenStore.get();
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  let body: BodyInit | undefined;
+  if (options.formData) {
+    // Never set Content-Type for FormData: the browser must add the multipart boundary.
+    body = options.formData;
+  } else if (options.body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(options.body);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path, options.query), {
+      method: options.method ?? "GET",
+      headers,
+      body,
+      signal: options.signal,
+    });
+  } catch (error) {
+    if ((error as Error).name === "AbortError") throw error;
+    throw new ApiError(0, "network_error", "Cannot reach the API. Check that the backend is running.");
+  }
+
+  if (response.status === 401) {
+    tokenStore.clear();
+    window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
+    throw new ApiError(401, "unauthorized", "Your session expired. Please sign in again.");
+  }
+
+  if (response.status === 204) return undefined as T;
+
+  const isJson = (response.headers.get("content-type") ?? "").includes("application/json");
+  const payload: unknown = isJson ? await response.json().catch(() => null) : await response.text();
+
+  if (!response.ok) {
+    const record = (payload ?? {}) as Record<string, unknown>;
+    const detail = record.detail;
+    let message = typeof detail === "string" ? detail : "Request failed.";
+    let code = typeof record.code === "string" ? record.code : `http_${response.status}`;
+    let details: unknown = detail ?? null;
+    if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+      const obj = detail as Record<string, unknown>;
+      if (typeof obj.message === "string") message = obj.message;
+      if (typeof obj.code === "string") code = obj.code;
+      details = obj;
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      const first = detail[0] as Record<string, unknown>;
+      if (typeof first.msg === "string") message = first.msg;
+      code = "validation_error";
+    }
+    throw new ApiError(response.status, code, message, details);
+  }
+
+  return payload as T;
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof Error) return error.message;
+  return "Something went wrong.";
+}

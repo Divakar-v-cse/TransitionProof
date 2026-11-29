@@ -53,6 +53,7 @@ from app.schemas.verification import (
     VerificationTypeSummary,
     VerificationUpdate,
 )
+from app.services import audit as audit_service
 from app.services import projects as project_service
 from app.services.storage import StorageError, get_storage
 from app.verification.rules import (
@@ -378,6 +379,17 @@ def execute_verification(db: Session, verification_id: int, actor: User) -> Veri
 
     db.commit()
     db.refresh(verification)
+    audit_service.record(
+        db,
+        action="verification.executed",
+        actor=actor,
+        project_id=verification.project_id,
+        entity_type="verification",
+        entity_id=verification.id,
+        description=f"Rule {rule.key} executed: {outcome.status.value}.",
+        payload={"rule_key": rule.key, "status": outcome.status.value},
+        commit=True,
+    )
     logger.info(
         "verification_executed id=%s rule=%s status=%s evidence_id=%s by=%s",
         verification.id,
