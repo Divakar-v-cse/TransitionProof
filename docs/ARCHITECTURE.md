@@ -312,3 +312,40 @@ Internet
 
 Everything in that diagram is delivered as Terraform in Phase 15, and nothing is
 applied to a paid AWS account without your explicit approval.
+
+---
+
+## Phase 7-10 layer map
+
+```
+app/core/assessment_enums.py     every enum, four state machines, scale constants
+        |
+app/models/*.py                  verification, configuration, risk, readiness
+        |
+app/verification/*.py            PURE engines: rules, drift, risks, readiness
+        |                        (no Session, no HTTP, no clock, no disk)
+app/services/*.py                permissions, transactions, event history
+        |
+app/api/v1/*.py                  translation only
+```
+
+### Data flow
+
+```
+project -> evidence -> verification -> drift -> risk -> readiness
+```
+
+Each arrow is a *read*, not a chain of calls: `app/services/readiness.py` loads the tables
+the other services wrote instead of importing them. That is what keeps the graph acyclic -
+no `verification/*` module imports a service, and no service imports a router.
+
+### Why the engines are pure
+
+Same bytes in, same verdict out, with no database to stub and no clock to freeze. It also
+means every rule can be read in one file and reviewed by someone who is not a Python
+developer.
+
+### Staleness contract
+
+A stored readiness score is never recomputed on read. `GET` recomputes only the SHA-256
+`inputs_fingerprint` of current inputs and reports `is_stale`. One id, one truth.

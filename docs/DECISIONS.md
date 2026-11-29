@@ -327,3 +327,87 @@ commit first, then remove the bytes, logging a storage failure instead of raisin
 reconciliation job can find; the worst outcome of the alternative ordering would be an API that
 advertises evidence nobody can download. That is a deliberate preference for the invisible
 failure over the visible lie.
+
+---
+
+## Phase 7-10 decisions
+
+### ADR-021 - Drift severity is a first-match-wins table, and the code is stored on every row
+
+**Decision.** pp/verification/drift.py holds nine ordered SeverityRule rows (SEC-0,
+SEC-1, SEC-2, RES-1, RES-2, CAP-1, CFG-1, CFG-2, CFG-3) plus a CFG-0 fallback. The first
+matching row decides the severity, and its code plus reason text is persisted in
+drift_records.severity_reason.
+
+**Why.** The brief forbids arbitrary severity without a documented rule. A table is
+reviewable by a non-programmer, testable one row at a time, and answerable after the fact:
+"why is this critical?" is a lookup on the row, not an investigation.
+
+**Consequence.** Adding a severity class is a table edit plus a test. SEC-0 exists because
+a test flipped public_ingress_allowed false to true and the original table - which only
+detected controls being switched off - called it merely HIGH.
+
+### ADR-022 - No measurement scores 0, never 100
+
+**Decision.** Every readiness dimension with no underlying data scores 0 with an
+explanatory detail string, and never-run drift or risk assessment produces a blocking
+reason.
+
+**Why.** "We found no problems" and "we never looked" are opposite claims. The default
+100 - 0 findings = 100 asserts the first when the truth is the second. A project that has
+uploaded nothing must score near zero.
+
+**Consequence.** A brand-new project legitimately scores 0. That is the honest answer and
+is documented in the guide so it is not mistaken for a bug.
+
+### ADR-023 - Safety gates can only lower a verdict, and stop at CONDITIONALLY_READY
+
+**Decision.** Six gate conditions cap the level at CONDITIONALLY_READY; they never raise
+a level, and they never force NOT_READY.
+
+**Why.** A weighted average of 90 can hide a single 0 that means "encryption is off". The
+cap prevents the word READY from being printed while a named blocker is open. Stopping at
+CONDITIONALLY_READY rather than NOT_READY avoids overstating what is known: the
+project may be fine, but it cannot be declared ready.
+
+**Consequence.** A 100.0 score with a failed mandatory check returns conditionally_ready.
+This is asserted by a test, because the behaviour is easy to regress.
+
+### ADR-024 - Staleness is a fingerprint compared on read, never a recomputation
+
+**Decision.** Each readiness assessment stores a SHA-256 inputs_fingerprint. GET
+recomputes only the fingerprint of current inputs and sets is_stale. The stored score is
+never rewritten and never recomputed on read.
+
+**Why.** Recomputing on read would make a stored snapshot and a fresh number disagree under
+the same id. Two truths sharing one identifier is worse than a stale number that admits it
+is stale. A hash also avoids false alarms: a re-upload that changes no value produces the
+same fingerprint.
+
+**Consequence.** History is append-only and each row remains a faithful record of what was
+true when it was written.
+
+### ADR-025 - Risk upsert never reopens a human decision
+
+**Decision.** Re-running assessment inserts new risks and refreshes
+OPEN/ASSIGNED/IN_PROGRESS. MITIGATED, CLOSED and ACCEPTED are never modified.
+
+**Why.** A machine that reopens a risk a human closed teaches everyone to ignore the risk
+list within a week. If the problem genuinely returns, the source changes first (a resolved
+drift reappearing creates a new drift row), so a new risk appears naturally.
+
+**Consequence.** Dismissing a risk is durable. Reversing it requires the underlying evidence
+to change, which is exactly the audit trail you want.
+
+### ADR-026 - Risk identity is a text dedupe_key column, not a unique index on source_id
+
+**Decision.** isks carries dedupe_key (text, UNIQUE(project_id, dedupe_key)) built
+from the identifying fields of the finding.
+
+**Why.** In SQL, NULL is never equal to NULL, so a unique index over
+(project_id, source_type, source_id) does not dedupe rows whose source is NULL - and
+missing-evidence risks have no source row at all. A non-null text key makes the constraint
+actually work.
+
+**Consequence.** Re-running assessment is idempotent for every risk, including those with no
+source row.

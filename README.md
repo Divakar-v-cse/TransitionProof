@@ -284,3 +284,45 @@ In production set it to `false` and run `alembic upgrade head` in the deploy ste
 | [docs/PHASE-6-VERIFICATION.md](docs/PHASE-6-VERIFICATION.md) | Two live runs: permission matrix and PowerShell uploads |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | The 15 phases and their deliverables |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Architecture decision log (why, not just what) |
+
+---
+
+## Phase 7-10 - Migration Intelligence Platform
+
+Four modules that turn stored evidence into an evidenced go/no-go verdict.
+
+| Phase | Module | What it does |
+|---|---|---|
+| 7 | Verification engine | 12 deterministic rules over JSON/CSV evidence. Four honest outcomes: PASSED, FAILED, NEEDS_REVIEW (the document does not answer the question), BLOCKED (no evidence). A file that exists can never become PASSED by existing. |
+| 8 | Drift detection | Recursive JSON comparison of expected vs actual configuration, with a documented first-match-wins severity table. Idempotent runs; settled records are never reopened. |
+| 9 | Risk and remediation | score = probability x impact (both 1-5, CHECKed in the database), documented bands, risks only from a named source. Recommends; never changes infrastructure. |
+| 10 | Readiness scoring | Ten weighted dimensions summing to 100, no-data scores 0, six safety gates that can only lower a verdict, append-only assessments with an input fingerprint for staleness. |
+
+Schema head: `7a92b97a3a54`. Five migrations, all create-table except one additive column;
+no existing table was altered and no existing record was deleted.
+
+### Verify it locally
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m pytest -q          # 310 passed
+.\.venv\Scripts\python.exe -m ruff check .       # All checks passed!
+.\.venv\Scripts\python.exe -m alembic check      # No new upgrade operations detected.
+```
+
+The full suite takes about three minutes, longer than a default terminal timeout - run it in
+the background or raise the timeout.
+
+### Documentation
+
+- [Phase 7 guide](docs/PHASE-7-GUIDE.md) - verification engine
+- [Phase 8 guide](docs/PHASE-8-GUIDE.md) - configuration drift
+- [Phase 9 guide](docs/PHASE-9-GUIDE.md) - risk and remediation
+- [Phase 10 guide](docs/PHASE-10-GUIDE.md) - readiness scoring
+- [Phase 7-10 report](docs/PHASE-7-TO-10-REPORT.md) - architecture, algorithms, test results, limitations
+- [Prerequisite audit](docs/PHASE-7-TO-10-PREREQUISITE-AUDIT.md)
+
+**Not implemented:** the React frontend. This repository contains only `frontend/README.md`;
+the six Phase 7-10 dashboards exist as REST endpoints only. See "Known limitations" in the
+report.
