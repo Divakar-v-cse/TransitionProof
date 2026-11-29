@@ -59,3 +59,4 @@ terraform.tfvars
 # Local verification scratch (Phase 6 live runs)
 .verify6/
 *.bak
+*.db.bak*

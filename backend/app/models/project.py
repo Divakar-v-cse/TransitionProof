@@ -25,9 +25,13 @@ from app.db.base import Base
 from app.db.types import UTCDateTime
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, no runtime import cycle
+    from app.models.configuration import ConfigurationSnapshot, DriftRecord
     from app.models.evidence import Evidence
     from app.models.project_member import ProjectMember
+    from app.models.readiness import ReadinessAssessment
+    from app.models.risk import Risk
     from app.models.user import User
+    from app.models.verification import Verification
 
 # A VARCHAR + CHECK constraint, NOT a native ENUM type.
 # Native enums (PostgreSQL `CREATE TYPE`) cannot be altered without a migration
@@ -116,6 +120,41 @@ class MigrationProject(Base):
     # project goes; the FILES on disk are removed by `services/projects.delete_project`,
     # because a database cascade cannot reach a filesystem.
     evidence: Mapped[list[Evidence]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        passive_deletes=False,
+    )
+
+    # Verification rows (Phase 7). Same rule as evidence: the ORM removes the rows with
+    # the project, and their history rows go with them (their own FK is CASCADE).
+    verifications: Mapped[list[Verification]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        passive_deletes=False,
+    )
+
+    # Phase 8: configuration snapshots and the drift found between them. Deleting a
+    # project removes both, because neither has meaning without it.
+    configurations: Mapped[list[ConfigurationSnapshot]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        passive_deletes=False,
+    )
+    drifts: Mapped[list[DriftRecord]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        passive_deletes=False,
+    )
+
+    # Phase 9: risks derived from the findings above.
+    risks: Mapped[list[Risk]] = relationship(
+        back_populates="project",
+        cascade="all, delete-orphan",
+        passive_deletes=False,
+    )
+
+    # Phase 10: append-only readiness snapshots.
+    readiness_assessments: Mapped[list[ReadinessAssessment]] = relationship(
         back_populates="project",
         cascade="all, delete-orphan",
         passive_deletes=False,

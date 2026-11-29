@@ -12,7 +12,17 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from app.api.v1 import auth, evidence, projects, system, users
+from app.api.v1 import (
+    auth,
+    configurations,
+    evidence,
+    projects,
+    readiness,
+    risks,
+    system,
+    users,
+    verifications,
+)
 
 api_router = APIRouter()
 
@@ -21,3 +31,7 @@ api_router.include_router(auth.router)
 api_router.include_router(users.router)
 api_router.include_router(projects.router)
 api_router.include_router(evidence.router)
+api_router.include_router(verifications.router)
+api_router.include_router(configurations.router)
+api_router.include_router(risks.router)
+api_router.include_router(readiness.router)
