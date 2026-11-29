@@ -14,13 +14,10 @@ resource "aws_security_group" "alb" {
   description = "Public entry. Only 443 from the approved ranges."
   vpc_id      = var.vpc_id
 
-  ingress {
-    description = "HTTPS from approved networks"
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = var.allowed_ingress_cidrs
-  }
+  # Ingress is created as a separate rule per CIDR (below) rather than inline, because an
+  # inline block with an empty `cidr_blocks` list is a provider error. Standalone rules let
+  # "no approved networks" mean "no rule at all" - a real default-deny - instead of forcing
+  # a placeholder CIDR into the configuration just to keep Terraform happy.
 
   egress {
     description = "To the tasks only, via the task security group rule below"
@@ -31,6 +28,20 @@ resource "aws_security_group" "alb" {
   }
 
   tags = { Name = "${var.name}-alb-sg" }
+}
+
+# One rule per approved network. 443 only: this load balancer terminates TLS, so no plain
+# HTTP ingress exists to forget about.
+resource "aws_security_group_rule" "alb_https" {
+  count = length(var.allowed_ingress_cidrs)
+
+  type              = "ingress"
+  description       = "HTTPS from approved network ${var.allowed_ingress_cidrs[count.index]}"
+  from_port         = 443
+  to_port           = 443
+  protocol          = "tcp"
+  cidr_blocks       = [var.allowed_ingress_cidrs[count.index]]
+  security_group_id = aws_security_group.alb.id
 }
 
 resource "aws_security_group" "ecs" {

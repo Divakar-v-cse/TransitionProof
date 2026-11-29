@@ -50,6 +50,7 @@ from app.models.evidence import Evidence
 from app.models.project import MigrationProject
 from app.models.user import User
 from app.schemas.evidence import EvidenceUpdate
+from app.services import audit as audit_service
 from app.services import projects as project_service
 from app.services.file_validation import (
     HEAD_BYTES,
@@ -59,7 +60,6 @@ from app.services.file_validation import (
     validate_json_document,
     validate_signature,
 )
-from app.services import audit as audit_service
 from app.services.storage import StorageError, StorageTooLargeError, get_storage
 
 logger = get_logger(__name__)
@@ -235,6 +235,16 @@ def create_evidence(
         ) from exc
 
     db.refresh(evidence)
+    audit_service.record(
+        db,
+        action="evidence.uploaded",
+        actor=actor,
+        project_id=project.id,
+        entity_type="evidence", entity_id=evidence.id,
+        description=f"Evidence '{evidence.file_name}' uploaded.",
+        payload={"file_name": evidence.file_name, "size_bytes": evidence.file_size},
+        commit=True,
+    )
     logger.info(
         "evidence_uploaded id=%s project_id=%s bytes=%s category=%s by=%s",
         evidence.id,
@@ -306,6 +316,16 @@ def update_evidence(
 
     db.commit()
     db.refresh(evidence)
+    audit_service.record(
+        db,
+        action="evidence.updated",
+        actor=actor,
+        project_id=evidence.project_id,
+        entity_type="evidence", entity_id=evidence.id,
+        description=f"Evidence metadata updated: {', '.join(sorted(changes))}.",
+        payload={"fields": sorted(changes)},
+        commit=True,
+    )
     logger.info(
         "evidence_updated id=%s fields=%s by=%s", evidence.id, sorted(changes), actor.id
     )

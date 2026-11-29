@@ -4,11 +4,20 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { errorMessage } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
+export function safeRedirectTarget(candidate: string | undefined): string {
+  // Only a same-origin absolute path may be used after login. A crafted
+  // `location.state.from` of "https://evil.example" or "//evil.example" would otherwise
+  // turn the sign-in form into an open redirect (the pattern behind the advisories
+  // against React Router 6.x). Anything suspicious falls back to the dashboard.
+  if (!candidate || !candidate.startsWith("/") || candidate.startsWith("//")) return "/";
+  return candidate;
+}
+
 export default function Login() {
   const { login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const from = (location.state as { from?: string } | null)?.from ?? "/";
+  const from = safeRedirectTarget((location.state as { from?: string } | null)?.from);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -55,3 +64,4 @@ export default function Login() {
     </div>
   );
 }
+

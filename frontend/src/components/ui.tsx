@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
-import type { ReactNode } from "react";
+import { cloneElement, createContext, isValidElement, useCallback, useContext, useId, useMemo, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { badgeClass, humanise } from "../lib/format";
 
 export function Card({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -197,11 +197,22 @@ export function useToast(): ToastApi {
 }
 
 export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  // A <label> with no `htmlFor` is decoration, not a label: clicking it does not focus
+  // the input, and a screen reader announces the field with no name. Generating an id and
+  // handing it to the child fixes both, and it is what lets a test say
+  // getByLabelText("Project name") - i.e. query the page the way a person reads it.
+  const id = useId();
+  const control = isValidElement(children)
+    ? cloneElement(children as ReactElement<{ id?: string }>, { id })
+    : children;
+
   return (
     <div>
-      <label className="label">{label}</label>
-      {children}
-      {hint ? <p className="mt-1 text-xs text-slate-500">{hint}</p> : null}
+      <label className="label" htmlFor={id}>{label}</label>
+      {control}
+      {hint ? <p id={`${id}-hint`} className="mt-1 text-xs text-slate-500">{hint}</p> : null}
     </div>
   );
 }
+
+

@@ -75,3 +75,13 @@ frontend/npm-install.err
 ci-test.db
 ci-storage/
 test-results.xml
+
+# --- verification artefacts (never committed) ---
+docker-build.log
+plan.out
+*_override.tf
+frontend/audit*.json
+frontend/vitest-report.json
+frontend/coverage/
+frontend/.vitest/
+build/

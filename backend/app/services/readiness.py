@@ -44,6 +44,7 @@ from app.schemas.readiness import (
     ReadinessSummary,
     ReadinessView,
 )
+from app.services import audit as audit_service
 from app.services import projects as project_service
 from app.verification.readiness import (
     DIMENSION_KEYS,
@@ -212,6 +213,16 @@ def run_assessment(
     db.add(assessment)
     db.commit()
     db.refresh(assessment)
+    audit_service.record(
+        db,
+        action="readiness.assessed",
+        actor=actor,
+        project_id=project.id,
+        entity_type="readiness_assessment", entity_id=assessment.id,
+        description=f"Readiness assessed at {assessment.overall_score}.",
+        payload={"score": float(assessment.overall_score)},
+        commit=True,
+    )
     logger.info(
         "readiness_assessed id=%s project_id=%s score=%s level=%s blockers=%s by=%s",
         assessment.id,

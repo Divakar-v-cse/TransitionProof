@@ -96,14 +96,43 @@ variable "db_username" {
 }
 
 variable "allowed_ingress_cidrs" {
-  description = "CIDRs allowed to reach the load balancer. Never 0.0.0.0/0 in a real deployment."
+  description = <<-EOT
+    CIDRs allowed to reach the load balancer on 443. REQUIRED: there is deliberately no
+    default, because only you know your office or VPN range.
+
+    An empty list is a valid answer and means "deny everyone" - no ingress rule is created
+    at all. That is the safe starting point: the stack deploys, nothing is reachable, and
+    access is opened deliberately, one network at a time.
+
+    Documentation ranges such as 203.0.113.0/24 (TEST-NET-3) are never a real answer here;
+    they exist for examples only and resolve to nothing.
+  EOT
   type        = list(string)
-  default     = ["10.0.0.0/8"]
 
   validation {
     condition     = !contains(var.allowed_ingress_cidrs, "0.0.0.0/0")
     error_message = "Do not expose the load balancer to the whole internet from this template."
   }
+
+  validation {
+    condition     = alltrue([for cidr in var.allowed_ingress_cidrs : can(cidrhost(cidr, 0))])
+    error_message = "Every entry must be a valid IPv4 CIDR block, for example 198.51.100.0/24."
+  }
+}
+
+variable "availability_zones" {
+  description = <<-EOT
+    Optional explicit zone list, e.g. ["ap-south-1a", "ap-south-1b"].
+
+    Leave it empty (the default) for a real deployment: the networking module then asks
+    AWS which zones are available, which is the correct answer on the day you apply.
+
+    Supplying the list removes that API call, which is the only read a `terraform plan`
+    would otherwise need. That is what lets a plan run with no AWS credentials at all -
+    in CI, or for a reviewer who must inspect the diff without touching an account.
+  EOT
+  type        = list(string)
+  default     = []
 }
 
 variable "tags" {

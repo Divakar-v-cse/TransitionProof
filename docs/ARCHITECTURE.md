@@ -349,3 +349,55 @@ developer.
 
 A stored readiness score is never recomputed on read. `GET` recomputes only the SHA-256
 `inputs_fingerprint` of current inputs and reports `is_stale`. One id, one truth.
+
+---
+
+## 12. Layers, in one table (verified against the code)
+
+| Layer | Location | May do | May not do |
+|---|---|---|---|
+| Engine | `app/verification/*.py`, `app/core/enums.py` | pure computation | open a Session, read a clock, call HTTP |
+| Service | `app/services/*.py` | authorise, transact, audit | speak HTTP, build a response |
+| Router | `app/api/v1/*.py` | translate HTTP ↔ service calls | contain business rules |
+| Schema | `app/schemas/*.py` | validate and shape JSON | reach the database |
+| Model | `app/models/*.py` | describe tables and relations | know about requests |
+
+The rule that keeps this honest: an engine function that needs the current time receives it
+as an argument. That is why `readiness.assess()` can be tested without a database and why a
+drift report is reproducible.
+
+### Request flow for `POST /api/v1/projects/{id}/readiness-assessment`
+
+```
+HTTP -> router.readiness
+      -> deps: current_user (JWT), get_db (session)
+      -> service.readiness.assess_and_store
+           -> permission check (global role ∩ project access)
+           -> load evidence / verifications / drifts / risks  (one snapshot each)
+           -> verification.readiness.assess(inputs)           (pure)
+           -> persist readiness_assessments row (append-only)
+           -> audit.record(action="readiness.assessed", commit=True)
+      -> schema.ReadinessRead -> JSON
+```
+
+### Database relationships
+
+```
+users 1---* projects (owner_id, ON DELETE CASCADE)
+users *---* projects (project_members: role per project)
+projects 1---* evidence            (project_id CASCADE)
+projects 1---* verifications 1---* verification_events (append-only)
+projects 1---* configuration_snapshots 1---* drifts
+projects 1---* risks 1---* remediation_plans
+projects 1---* readiness_assessments (append-only)
+projects 1---* audit_logs (CASCADE)     users 1---* audit_logs (SET NULL)
+projects 1---* reports (immutable bytes + SHA-256)
+```
+
+Two choices carry the design: **append-only** tables (`verification_events`,
+`readiness_assessments`, `audit_logs`) so history cannot be rewritten, and **SET NULL** on
+`audit_logs.user_id` so removing a user does not erase what they did.
+
+**Kannada.** ಪ್ರತಿ ಪದರಕ್ಕೂ ಮಿತಿ ಇದೆ. Engine ಗೆ clock ಇಲ್ಲ - ಸಮಯವನ್ನು ಹೊರಗಿನಿಂದ ಕೊಡುತ್ತೇವೆ.
+ಆದ್ದರಿಂದಲೇ ಒಂದೇ ರೀತಿಯ ಫಲಿತಾಂಶ ಸಿಗುತ್ತದೆ. ಇತಿಹಾಸದ ಪಟ್ಟಿಗಳನ್ನು (audit, events, assessments)
+ಬದಲಾಯಿಸಲಾಗದು - ಅದೇ ನಮ್ಮ ಭರವಸೆ.

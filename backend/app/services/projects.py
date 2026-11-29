@@ -54,6 +54,7 @@ from app.models.project import MigrationProject
 from app.models.project_member import ProjectMember
 from app.models.user import User
 from app.schemas.project import ProjectCreate, ProjectUpdate
+from app.services import audit as audit_service
 from app.services.storage import StorageError, get_storage
 
 logger = get_logger(__name__)
@@ -132,6 +133,15 @@ def create_project(db: Session, payload: ProjectCreate, actor: User) -> Migratio
         ) from exc
 
     db.refresh(project)  # load server-side values (ids, timestamps) back into memory
+    audit_service.record(
+        db,
+        action="project.created",
+        actor=actor,
+        project_id=project.id,
+        entity_type="project", entity_id=project.id,
+        description=f"Project '{project.project_name}' created.",
+        commit=True,
+    )
     logger.info(
         "project_created id=%s name=%s owner_id=%s", project.id, project.project_name, actor.id
     )
@@ -315,6 +325,16 @@ def update_project(
         raise ConflictError("Another project already uses that name.") from exc
 
     db.refresh(project)
+    audit_service.record(
+        db,
+        action="project.updated",
+        actor=actor,
+        project_id=project.id,
+        entity_type="project", entity_id=project.id,
+        description=f"Project '{project.project_name}' updated.",
+        payload={"fields": sorted(changes)},
+        commit=True,
+    )
     logger.info("project_updated id=%s fields=%s by=%s", project.id, sorted(changes), actor.id)
     return project
 

@@ -49,6 +49,7 @@ from app.schemas.risk import (
     remediation_to_read,
     risk_to_read,
 )
+from app.services import audit as audit_service
 from app.services import projects as project_service
 from app.verification.risks import (
     PRIORITY_BY_LEVEL,
@@ -147,6 +148,16 @@ def assess_risks(db: Session, project_id: int, actor: User) -> RiskAssessmentRes
         .all()
     )
 
+    audit_service.record(
+        db,
+        action="risk.assessed",
+        actor=actor,
+        project_id=project.id,
+        entity_type="risk_assessment", entity_id=None,
+        description=f"Risk assessment: {created} created, {updated} refreshed.",
+        payload={"created": created, "updated": updated},
+        commit=True,
+    )
     logger.info(
         "risk_assessment project_id=%s findings=%s created=%s updated=%s unchanged=%s skipped=%s by=%s",
         project.id,
@@ -279,6 +290,16 @@ def update_risk(db: Session, risk_id: int, payload: RiskUpdate, actor: User) -> 
 
     db.commit()
     db.refresh(risk)
+    audit_service.record(
+        db,
+        action="risk.updated",
+        actor=actor,
+        project_id=risk.project_id,
+        entity_type="risk", entity_id=risk.id,
+        description=f"Risk '{risk.risk_name}' updated.",
+        payload={"fields": sorted(changes)},
+        commit=True,
+    )
     logger.info("risk_updated id=%s by=%s", risk.id, actor.id)
     return risk
 
@@ -402,6 +423,16 @@ def create_remediation(
 
     db.commit()
     db.refresh(task)
+    audit_service.record(
+        db,
+        action="remediation.created",
+        actor=actor,
+        project_id=risk.project_id,
+        entity_type="remediation_plan", entity_id=task.id,
+        description=f"Remediation recorded for risk '{risk.risk_name}'.",
+        payload={"risk_id": risk.id},
+        commit=True,
+    )
     logger.info("remediation_created id=%s risk_id=%s by=%s", task.id, risk.id, actor.id)
     return task
 

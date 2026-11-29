@@ -2540,3 +2540,30 @@ outside this task's instruction not to modify working code.
 
 *End of guide. Generated from the repository at commit `2677c0d`; every command and count above was
 executed in this workspace.*
+
+---
+
+## 10. Current state (supersedes §8 and §9)
+
+The tables in §8 and §9 describe the repository as it stood after Phase 6. The project now
+goes to Phase 15, so those rows are kept for history and corrected here.
+
+| Item | Then (§8/§9) | Now, verified |
+|---|---|---|
+| Backend tests | 209 passed | **329 passed**, 0 failed, 0 skipped |
+| Frontend tests | none (no frontend) | **44 passed** in 5 files |
+| React UI | NOT IMPLEMENTED | 18 pages, `npm run build` succeeds |
+| Verification, drift, risk, readiness | NOT IMPLEMENTED | implemented with their own test modules |
+| PDF/CSV reports | NOT IMPLEMENTED | three formats, stored bytes + SHA-256 |
+| Docker / Terraform / CI | NOT IMPLEMENTED | images build; `terraform validate` + plan, never applied |
+| OpenAPI description text | stale ("Phase 4") | still stale — a cosmetic defect, now listed instead of fixed |
+
+Phase guides, in order, with the reasoning and the code: `docs/PHASE-11-GUIDE.md` (frontend),
+`PHASE-12-GUIDE.md` (audit + reports), `PHASE-13-GUIDE.md` (tests, security, dependencies),
+`PHASE-14-GUIDE.md` (Docker/CI, including one open runtime defect), `PHASE-15-GUIDE.md`
+(Terraform/AWS).
+
+Everything from §1 to §7 still applies: phases 1–6 were not rebuilt, only extended.
+
+**Kannada.** §8 ಮತ್ತು §9 ಹಳೆಯ ಸ್ಥಿತಿಯನ್ನು ತೋರಿಸುತ್ತವೆ. ಈಗಿನ ನಿಜವಾದ ಸಂಖ್ಯೆಗಳು ಮೇಲಿನ ಕೋಷ್ಟಕದಲ್ಲಿವೆ:
+backend 329, frontend 44, ಮತ್ತು UI, reports, Docker, Terraform ಎಲ್ಲವೂ ಇದೆ.

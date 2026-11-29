@@ -49,6 +49,7 @@ from app.schemas.configuration import (
     DriftSummary,
     DriftUpdate,
 )
+from app.services import audit as audit_service
 from app.services import projects as project_service
 from app.verification.drift import compare_configurations
 
@@ -111,6 +112,16 @@ def create_snapshot(
     db.add(snapshot)
     db.commit()
     db.refresh(snapshot)
+    audit_service.record(
+        db,
+        action="configuration.snapshot_created",
+        actor=actor,
+        project_id=snapshot.project_id,
+        entity_type="configuration_snapshot", entity_id=snapshot.id,
+        description=f"Snapshot '{snapshot.configuration_name}' v{snapshot.version} stored.",
+        payload={"version": snapshot.version},
+        commit=True,
+    )
     logger.info(
         "configuration_snapshot_created id=%s project_id=%s name=%s side=%s v%s by=%s",
         snapshot.id,
@@ -223,6 +234,16 @@ def detect_drift(
     for record in written:
         db.refresh(record)
 
+    audit_service.record(
+        db,
+        action="drift.detected",
+        actor=actor,
+        project_id=project_id,
+        entity_type="drift_run", entity_id=None,
+        description=f"Drift detection: {created} new, {reused} known.",
+        payload={"created": created, "reused": reused},
+        commit=True,
+    )
     logger.info(
         "drift_detection run_id=%s project_id=%s pairs=%s created=%s reused=%s by=%s",
         run_id,
@@ -438,6 +459,16 @@ def update_drift(db: Session, drift_id: int, payload: DriftUpdate, actor: User) 
 
     db.commit()
     db.refresh(drift)
+    audit_service.record(
+        db,
+        action="drift.status_changed",
+        actor=actor,
+        project_id=drift.project_id,
+        entity_type="drift", entity_id=drift.id,
+        description=f"Drift {drift.id} moved to {drift.status.value}.",
+        payload={"status": drift.status.value},
+        commit=True,
+    )
     logger.info(
         "drift_status_changed id=%s status=%s by=%s", drift.id, target.value, actor.id
     )

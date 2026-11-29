@@ -5,9 +5,10 @@ locals {
 module "networking" {
   source = "./modules/networking"
 
-  name     = local.name
-  vpc_cidr = var.vpc_cidr
-  az_count = var.az_count
+  name               = local.name
+  vpc_cidr           = var.vpc_cidr
+  az_count           = var.az_count
+  availability_zones = var.availability_zones
   # One NAT gateway is a deliberate cost/availability trade-off for a portfolio stack.
   # Two NAT gateways double that line item; see the cost section in the Phase 15 guide.
   single_nat = true

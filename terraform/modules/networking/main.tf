@@ -3,8 +3,25 @@ variable "vpc_cidr" { type = string }
 variable "az_count" { type = number }
 variable "single_nat" { type = bool }
 
+variable "availability_zones" {
+  description = "Explicit zone list. Empty means: ask AWS at plan/apply time."
+  type        = list(string)
+  default     = []
+}
+
 data "aws_availability_zones" "available" {
+  # 0 when the caller supplied a list: an unread data source cannot fail, so a plan can
+  # run offline. 1 otherwise, preserving the original behaviour exactly.
+  count = length(var.availability_zones) == 0 ? 1 : 0
   state = "available"
+}
+
+locals {
+  azs = (
+    length(var.availability_zones) > 0
+    ? var.availability_zones
+    : data.aws_availability_zones.available[0].names
+  )
 }
 
 resource "aws_vpc" "this" {
@@ -24,7 +41,7 @@ resource "aws_subnet" "public" {
   count                   = var.az_count
   vpc_id                  = aws_vpc.this.id
   cidr_block              = cidrsubnet(var.vpc_cidr, 8, count.index)
-  availability_zone       = data.aws_availability_zones.available.names[count.index]
+  availability_zone       = local.azs[count.index]
   map_public_ip_on_launch = false
 
   tags = { Name = "${var.name}-public-${count.index}" }
@@ -34,7 +51,7 @@ resource "aws_subnet" "private" {
   count             = var.az_count
   vpc_id            = aws_vpc.this.id
   cidr_block        = cidrsubnet(var.vpc_cidr, 8, count.index + 10)
-  availability_zone = data.aws_availability_zones.available.names[count.index]
+  availability_zone = local.azs[count.index]
 
   tags = { Name = "${var.name}-private-${count.index}" }
 }

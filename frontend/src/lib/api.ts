@@ -106,7 +106,13 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     throw new ApiError(0, "network_error", "Cannot reach the API. Check that the backend is running.");
   }
 
-  if (response.status === 401) {
+  // A 401 on the login/register endpoints is a rejected password, not an expired
+  // session. Treating it as the latter replaced the server's "Email or password is
+  // incorrect." with "Your session expired", which is both wrong and confusing on the
+  // sign-in form itself.
+  const isCredentialCheck = path.startsWith("/auth/login") || path.startsWith("/auth/register");
+
+  if (response.status === 401 && !isCredentialCheck) {
     tokenStore.clear();
     window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT));
     throw new ApiError(401, "unauthorized", "Your session expired. Please sign in again.");

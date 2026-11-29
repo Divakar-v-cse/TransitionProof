@@ -2,9 +2,13 @@
 FROM python:3.12-slim AS builder
 ENV PIP_NO_CACHE_DIR=1 PIP_DISABLE_PIP_VERSION_CHECK=1
 WORKDIR /build
-RUN apt-get update && apt-get install -y --no-install-recommends build-essential && rm -rf /var/lib/apt/lists/*
+# Slow or rate-limited links are the normal case in CI, not the exception: retry before
+# failing, so a transient timeout does not look like a broken Dockerfile.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends -o Acquire::Retries=5 build-essential \
+    && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt ./
-RUN python -m pip wheel --wheel-dir /wheels -r requirements.txt
+RUN python -m pip wheel --retries 5 --timeout 120 --wheel-dir /wheels -r requirements.txt
 
 FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
@@ -17,7 +21,7 @@ COPY --chown=app:app app ./app
 COPY --chown=app:app migrations ./migrations
 COPY --chown=app:app alembic.ini ./
 COPY --chown=app:app check_setup.py ./
-RUN install -d -o app -g app /data/storage
+RUN install -d -o app -g app /data/storage /data/db
 VOLUME ["/data"]
 USER app
 EXPOSE 8000
