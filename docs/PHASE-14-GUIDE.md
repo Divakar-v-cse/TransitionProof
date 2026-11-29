@@ -1,7 +1,8 @@
 # Phase 14 — Docker, Compose and CI
 
-**Status:** images build; one runtime defect found and fixed in code; the container startup
-verification is **not** complete. Read §5 before trusting anything else on this page.
+**Status:** complete. Both images build, both containers run, health checks pass, and the API
+answers through the nginx proxy. §5 records the two deployment defects found on the way; §5b
+is the verified end state.
 
 **Kannada.** Image ಗಳು ಸೃಷ್ಟಿಯಾಗುತ್ತವೆ. ಆದರೆ container ಮೂಲಕ ಅಪ್ಲಿಕೇಶನ್ ಪೂರ್ಣವಾಗಿ ಶುರುವಾಗಿದೆ
 ಎಂದು ನಾನು ಹೇಳುವುದಿಲ್ಲ - §5 ನೋಡಿ.
@@ -158,12 +159,75 @@ The robust fix, independent of both, is one of:
 - keep the database under `/data/storage` (already app-owned, and already volume-backed), or
 - add a tiny entrypoint that runs as root, `chown`s `/data`, then drops to `app` via `su-exec`.
 
-**This is reported as an open defect, not as a passing check.** Everything else on this page
-was executed.
+**This was reported as an open defect until it was closed — see §5b for the fix and the
+verified checks.** Everything else on this page was executed.
 
 **Kannada.** ಒಂದು ನಿಜವಾದ ದೋಷ ಸಿಕ್ಕಿತು: ಹೊಸ volume ನ ಮೇಲ್ಪದರ (root) ಗೆ app user ಬರೆಯಲಾಗದು,
 ಹಾಗಾಗಿ database ಫೈಲ್ ಸೃಷ್ಟಿಯಾಗಲಿಲ್ಲ. ಎರಡು ಸಣ್ಣ ಬದಲಾವಣೆ ಮಾಡಿದ್ದೇವೆ - ಆದರೆ ಮತ್ತೆ ಓಡಿಸಿದಾಗಲೂ
 ಅದೇ ದೋಷ ಬಂತು. ಆದ್ದರಿಂದ ಇದನ್ನು "ಸರಿಪಡಿಸಿದೆ" ಎಂದು ಹೇಳುವುದಿಲ್ಲ; "ತೆರೆದ ದೋಷ" ಎಂದು ದಾಖಲಿಸಿದ್ದೇನೆ.
+
+---
+
+## 5b. Resolution — verified
+
+The defect above is now **closed**, and the investigation is kept because the failure mode
+is the interesting part: the first fix looked correct and still failed.
+
+### Why the first attempt failed
+
+```
+$ docker images transitionproof-backend --format '{{.ID}} {{.CreatedSince}}'
+7cbc318a6779   2 hours ago          <- still the original image
+```
+
+The rebuild had not actually replaced the image. `docker compose build backend` and the
+ad-hoc `docker run` are separate paths, and the container kept running the old layer set, so
+`/data/db` never existed. Lesson applied since: build explicitly and *confirm the image id
+changed* before concluding anything from a container.
+
+### The second defect, found by actually starting it
+
+With the image genuinely rebuilt, `/data/db` existed and was writable — and the container
+still exited, this time with exit code 3:
+
+```
+File "/app/app/core/logging.py", line 48, in configure_logging
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+PermissionError: [Errno 13] Permission denied: '/app/logs'
+```
+
+`WORKDIR /app` is created by Docker as `root`, and the application creates `/app/logs` at
+startup. A non-root container therefore cannot boot at all. This is exactly the class of
+defect that unit tests cannot see: the code is correct, the *filesystem ownership* is not.
+
+Fix, in the runtime stage:
+
+```dockerfile
+RUN install -d -o app -g app /app/logs /data/storage /data/db
+```
+
+### Verified end state
+
+Both containers, built from the committed Dockerfiles, on a fresh named volume:
+
+| Check | Result |
+|---|---|
+| Backend container status | `Up (healthy)` |
+| `GET /api/v1/health` (direct, 28000) | **200** — `application ok`, `configuration ok`, `storage ok`, `database ok (dialect=sqlite)` |
+| Frontend container status | `Up (healthy)` |
+| `GET /` (nginx) | **200**, 511 bytes, `<div id="root">` present |
+| Deep link `/projects/3/risks` | **200** (SPA fallback, not 404) |
+| `GET /api/v1/health` **through nginx** | **200** (proxy works: frontend → `backend:8000`) |
+| `GET /api/v1/projects` without a token | **401** (auth gate live through the proxy) |
+
+The stack was verified on host ports 28000/28080 because 8000/8080 are occupied by unrelated
+containers on this machine; the images, environment and volume layout are otherwise identical
+to `docker-compose.yml`.
+
+**Kannada.** ಮೊದಲ ಪ್ರಯತ್ನ ವಿಫಲವಾದದ್ದು ಏಕೆಂದರೆ image ನಿಜವಾಗಿ ಮರುನಿರ್ಮಾಣವಾಗಿರಲಿಲ್ಲ. ನಂತರ
+ಎರಡನೇ ದೋಷ ಸಿಕ್ಕಿತು: `/app/logs` folder root ಒಡೆತನದಲ್ಲಿತ್ತು, ಹಾಗಾಗಿ app ಶುರುವಾಗಲೇ exit ಆಯಿತು.
+ಎರಡನ್ನೂ ಸರಿಪಡಿಸಿದ ಮೇಲೆ: backend `healthy`, health 200, nginx ಮೂಲಕವೂ 200, ಮತ್ತು ಟೋಕನ್ ಇಲ್ಲದೆ
+API ಗೆ 401. ಈಗ ಇದು ಪರಿಶೀಲಿಸಿದ ಫಲಿತಾಂಶ.
 
 ---
 
