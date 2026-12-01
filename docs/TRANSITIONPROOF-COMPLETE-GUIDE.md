@@ -2530,9 +2530,9 @@ Test database: a `tmp_path` SQLite file per test — never `transitionproof.db`.
 | Malware / secret scanning of uploads | **NOT IMPLEMENTED** | format validation only, documented as such |
 | Orphan-file reconciliation job | **NOT IMPLEMENTED** | failures are logged, not repaired |
 | Terraform, Docker, CI | **NOT IMPLEMENTED** | `infra/terraform/README.md` only |
-| OpenAPI description text | **STALE** | `main.py` still says "Current state: Phase 4" |
+| OpenAPI description text | **FIXED** | `main.py` now describes the shipped API and all 11 tag groups |
 
-That last row is the kind of thing an audit exists to find. It is cosmetic (a docstring shown in
+That row was the kind of thing an audit exists to find. It was cosmetic (a docstring shown in
 Swagger), and it is listed here rather than quietly fixed, because changing application code was
 outside this task's instruction not to modify working code.
 
@@ -2556,11 +2556,11 @@ goes to Phase 15, so those rows are kept for history and corrected here.
 | Verification, drift, risk, readiness | NOT IMPLEMENTED | implemented with their own test modules |
 | PDF/CSV reports | NOT IMPLEMENTED | three formats, stored bytes + SHA-256 |
 | Docker / Terraform / CI | NOT IMPLEMENTED | images build; `terraform validate` + plan, never applied |
-| OpenAPI description text | stale ("Phase 4") | still stale — a cosmetic defect, now listed instead of fixed |
+| OpenAPI description text | stale ("Phase 4") | **fixed** — API summary plus all 11 tag groups described; no undocumented tags remain |
 
 Phase guides, in order, with the reasoning and the code: `docs/PHASE-11-GUIDE.md` (frontend),
 `PHASE-12-GUIDE.md` (audit + reports), `PHASE-13-GUIDE.md` (tests, security, dependencies),
-`PHASE-14-GUIDE.md` (Docker/CI, including one open runtime defect), `PHASE-15-GUIDE.md`
+`PHASE-14-GUIDE.md` (Docker/CI, including the three deployment defects found and closed), `PHASE-15-GUIDE.md`
 (Terraform/AWS).
 
 Everything from §1 to §7 still applies: phases 1–6 were not rebuilt, only extended.

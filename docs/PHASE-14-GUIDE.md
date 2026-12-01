@@ -37,7 +37,7 @@ FROM python:3.12-slim AS runtime
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --create-home app
 COPY --from=builder /wheels /wheels
 RUN python -m pip install --no-index --find-links=/wheels -r requirements.txt
-RUN install -d -o app -g app /data/storage /data/db
+RUN install -d -o app -g app /app/logs /data/storage
 USER app
 CMD ["sh", "-c", "python -m alembic upgrade head && exec python -m uvicorn app.main:app --host 0.0.0.0 --port 8000"]
 ```
@@ -135,32 +135,33 @@ drwxr-xr-x 2 app  app  4096 /data/storage  <- app-owned
 create the file and the container crash-loops. `docker compose up` on a clean machine would
 have failed exactly this way — the kind of defect that only appears at deploy time.
 
-### Changes made because of this finding
+### All three causes were real
 
-1. `backend/Dockerfile` now pre-creates **both** directories:
-   `RUN install -d -o app -g app /data/storage /data/db`.
-2. `docker-compose.yml` now points the database at the new directory:
-   `DATABASE_URL: sqlite:////data/db/transitionproof.db`, with a comment explaining why the
-   subdirectory exists.
+The first fix — create `/data/db` in the image and point the database at it — looked right and
+still failed. Both suspected causes turned out to be true, and a third appeared afterwards:
 
-### What is still unverified
+1. **The rebuild had not replaced the image.** `docker images` still showed the old id, so the
+   tested container was running a layer set that predated the fix. Compose build and an
+   ad-hoc `docker run` are different paths; the image id must be checked, not assumed.
+2. **An existing named volume never receives new image directories.** Docker copies image
+   content into a volume only when it is created. A volume made by the previous release has
+   `/data/storage` but no `/data/db`, so `docker compose up` on an upgraded deployment failed
+   with `unable to open database file` even with a current image.
+3. **`/app/logs` was root-owned.** `WORKDIR /app` is created by Docker as root and the app
+   creates `/app/logs` at startup, so the container exited 3 with
+   `PermissionError: [Errno 13] Permission denied: '/app/logs'`.
 
-The rebuilt image was re-run and the backend **still exited** with the same SQLite error in
-this environment, so the fix above is **proposed and reasoned, not yet proven**. Two candidate
-causes remain, and both need one more session to separate:
+### Final changes
 
-1. the rebuild may not have replaced the image used by the ad-hoc `docker run` (the compose
-   build and the manual run are separate paths), or
-2. the named volume was created by the *previous* image and therefore has no `/data/db`,
-   and Docker does not re-copy image content into an existing volume.
+- `backend/Dockerfile` pre-creates the two directories the process writes to, owned by the
+  runtime user: `RUN install -d -o app -g app /app/logs /data/storage`.
+- `docker-compose.yml` keeps the database **inside `/data/storage`**:
+  `DATABASE_URL: sqlite:////data/storage/transitionproof.db`. That directory has existed and
+  been app-owned since the first Docker release, so both a fresh volume and a volume created
+  by an older version work — no `chown` entrypoint and no privileged start-up step.
 
-The robust fix, independent of both, is one of:
-
-- keep the database under `/data/storage` (already app-owned, and already volume-backed), or
-- add a tiny entrypoint that runs as root, `chown`s `/data`, then drops to `app` via `su-exec`.
-
-**This was reported as an open defect until it was closed — see §5b for the fix and the
-verified checks.** Everything else on this page was executed.
+**Verified — see §5b for the ad-hoc runs and the table below for `docker compose` itself.**
+Everything else on this page was executed.
 
 **Kannada.** ಒಂದು ನಿಜವಾದ ದೋಷ ಸಿಕ್ಕಿತು: ಹೊಸ volume ನ ಮೇಲ್ಪದರ (root) ಗೆ app user ಬರೆಯಲಾಗದು,
 ಹಾಗಾಗಿ database ಫೈಲ್ ಸೃಷ್ಟಿಯಾಗಲಿಲ್ಲ. ಎರಡು ಸಣ್ಣ ಬದಲಾವಣೆ ಮಾಡಿದ್ದೇವೆ - ಆದರೆ ಮತ್ತೆ ಓಡಿಸಿದಾಗಲೂ
@@ -203,7 +204,7 @@ defect that unit tests cannot see: the code is correct, the *filesystem ownershi
 Fix, in the runtime stage:
 
 ```dockerfile
-RUN install -d -o app -g app /app/logs /data/storage /data/db
+RUN install -d -o app -g app /app/logs /data/storage
 ```
 
 ### Verified end state
@@ -231,6 +232,42 @@ API ಗೆ 401. ಈಗ ಇದು ಪರಿಶೀಲಿಸಿದ ಫಲಿತಾ�
 
 ---
 
+## 5c. `docker compose` on a real volume — verified
+
+The ad-hoc `docker run` checks above prove the images. They do not prove the compose file:
+service names, the network alias nginx proxies to, the volume, `depends_on` and the
+healthcheck gate are all compose's job.
+
+That was exercised too, against the **volume created by the previous release** — the harder
+case, and the one that exposed cause 2:
+
+```
+$ docker compose -f docker-compose.yml -f %TEMP%\tp-verify-compose.yml up -d --wait
+ Container transitionproof-backend-1  Healthy
+ Container transitionproof-frontend-1 Healthy
+UP_EXIT=0
+```
+
+The override file lives outside the repository and changes **only the host-side port
+numbers** (28000/28080, because 8000/8080 are held by unrelated containers here); services,
+images, environment, volume and healthchecks are the committed ones.
+
+| Check (through the compose network) | Result |
+|---|---|
+| `docker compose ps` | backend `Up (healthy)`, frontend `Up (healthy)` |
+| `GET /api/v1/health` via nginx :28080 | **200** — application, configuration, storage, database all `ok` |
+| `GET /` | **200** |
+| `GET /projects/1/audit` (deep link) | **200** |
+| `GET /api/v1/projects` with no token | **401** |
+
+`docker compose down` was run afterwards; the named volume was kept, not deleted.
+
+**Kannada.** ಹಳೆಯ version ನಿಂದ ಬಂದ volume ನಲ್ಲೂ ಈಗ stack ಸರಿಯಾಗಿ ಏಳುತ್ತದೆ. database ಈಗ
+`/data/storage` ಒಳಗೆ ಇದೆ - ಆ folder ಮೊದಲಿನಿಂದಲೂ app ಒಡೆತನದಲ್ಲಿದೆ. `docker compose up --wait`
+ಎರಡೂ container `healthy` ಎಂದು ತೋರಿಸಿತು, nginx ಮೂಲಕ health 200, ಟೋಕನ್ ಇಲ್ಲದೆ 401.
+
+---
+
 ## 6. Compose file, line by line
 
 ```yaml
@@ -239,7 +276,7 @@ services:
     image: transitionproof-backend:local
     environment:
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in a local .env file, 32 characters or more}
-      DATABASE_URL: sqlite:////data/db/transitionproof.db
+      DATABASE_URL: sqlite:////data/storage/transitionproof.db
       STORAGE_DIR: /data/storage
     volumes: [tp-data:/data]
     ports: ["8000:8000"]
