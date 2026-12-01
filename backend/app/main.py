@@ -49,17 +49,28 @@ logger = get_logger(__name__)
 DESCRIPTION = """
 Evidence-based infrastructure migration verification and readiness platform.
 
-**Current state: Phase 4** - accounts, JWT authentication and role-based access
-control protect the project APIs. Evidence upload, the verification engine, drift
-detection, risks, readiness scoring and reports arrive in later phases.
+Answers one question with proof instead of opinion: **is this migration actually ready?**
+Every verdict points back to a stored file, and every action leaves an audit row.
 
-**Roles** - `admin` (everything, incl. user management), `engineer` (create and
-update projects), `viewer` (read-only). Enforced by the API, not by the UI.
+**Implemented** - accounts with JWT authentication and role-based access control, projects,
+evidence upload with validation and hashing, the verification engine, configuration drift
+detection, risk assessment, remediation plans, weighted readiness scoring, an append-only
+audit trail, and image/CSV/JSON reports with checksums.
 
-**Rules this API will never break**
-- Missing evidence is reported as `NOT VERIFIED`, never as `PASS`.
-- A readiness score never overrides a failed critical check.
+**Roles** - `admin` (everything, incl. user management), `engineer` (create and update
+projects, upload evidence, run verifications), `viewer` (read-only). Enforced by the API,
+not by the UI: the interface hides what it cannot do, the server refuses it regardless.
+
+**Rules this API keeps**
+- Missing evidence produces `BLOCKED`, never `PASSED`. Nothing compared means nothing proven.
+- Unreadable evidence produces `NEEDS_REVIEW`, not a failure verdict.
+- A readiness gate can only lower a verdict; a failed critical check cannot score its way
+  back to `READY`, and the level is capped at `CONDITIONALLY_READY` while any gate is open.
+- A project you cannot see returns `404`, not `403` - existence is not leaked.
+- Reports are immutable: the stored bytes and their SHA-256 are what a download returns.
 - Every error uses the same `{"error": {...}}` envelope.
+
+The long-form explanation, with Kannada, is in `docs/` (`TRANSITIONPROOF-COMPLETE-GUIDE.md`).
 """
 
 TAGS_METADATA = [

@@ -24,7 +24,7 @@ COPY --chown=app:app check_setup.py ./
 # /app itself is created by WORKDIR as root. The application creates /app/logs on startup,
 # so that directory has to exist and belong to the unprivileged user - otherwise the
 # container starts, fails on `PermissionError: '/app/logs'` and exits 3.
-RUN install -d -o app -g app /app/logs /data/storage /data/db
+RUN install -d -o app -g app /app/logs /data/storage
 VOLUME ["/data"]
 USER app
 EXPOSE 8000

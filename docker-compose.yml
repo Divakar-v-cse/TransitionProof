@@ -4,10 +4,11 @@ services:
     image: transitionproof-backend:local
     environment:
       ENVIRONMENT: production
-      # The database lives in its own subdirectory because a fresh named volume is mounted at
-      # /data owned by root: the unprivileged app user cannot create a file in it. /data/db
-      # is created with the right owner in the image, so first start works.
-      DATABASE_URL: sqlite:////data/db/transitionproof.db
+      # /data itself is mounted by Docker as root:root, so a file created directly in it
+      # fails with 'unable to open database file'. /data/storage is created by the image and
+      # owned by uid 10001, and it exists in volumes created by earlier versions too - which
+      # is why the database lives there rather than in a brand-new sibling directory.
+      DATABASE_URL: sqlite:////data/storage/transitionproof.db
       STORAGE_DIR: /data/storage
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in a local .env file, 32 characters or more}
     volumes:
