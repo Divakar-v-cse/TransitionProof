@@ -55,7 +55,7 @@ def upgrade() -> None:
     sa.ForeignKeyConstraint(['project_id'], ['migration_projects.id'], name=op.f('fk_configuration_snapshots_project_id_migration_projects'), ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['uploaded_by'], ['users.id'], name=op.f('fk_configuration_snapshots_uploaded_by_users'), ondelete='RESTRICT'),
     sa.PrimaryKeyConstraint('id', name=op.f('pk_configuration_snapshots')),
-    sa.UniqueConstraint('project_id', 'configuration_name', 'side', 'version', name='uq_configuration_snapshots_project_id_configuration_name_side_version')
+    sa.UniqueConstraint('project_id', 'configuration_name', 'side', 'version', name='uq_config_snapshots_project_name_side_version')
     )
     with op.batch_alter_table('configuration_snapshots', schema=None) as batch_op:
         batch_op.create_index(batch_op.f('ix_configuration_snapshots_checksum'), ['checksum'], unique=False)

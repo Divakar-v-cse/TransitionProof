@@ -276,3 +276,96 @@ npm audit
 
 **Kannada.** ಉಳಿದ ಮಿತಿಗಳು: PostgreSQL ನಲ್ಲಿ ಪರೀಕ್ಷೆ ಇಲ್ಲ, load test ಇಲ್ಲ, coverage ಮಿತಿ ಇಲ್ಲ,
 ದೃಶ್ಯ (visual) ಪರೀಕ್ಷೆ ಇಲ್ಲ. ಇವು ಮುಂದಿನ ಕೆಲಸ - ಮುಚ್ಚಿಡಲಿಲ್ಲ.
+
+---
+
+## 15. Update — 1 December 2026: zero advisories, and PostgreSQL proven
+
+This section supersedes the counts in §4 and §5. Everything below was executed on this
+machine; nothing is projected.
+
+### 15.1 Every npm advisory is gone
+
+The six development-only advisories listed in §4 needed major upgrades. They were taken,
+because the React application itself does not depend on them - only the build and test
+toolchain does, and a 44-test suite proves the toolchain still works.
+
+| Package | Before | After | Why |
+|---|---|---|---|
+| `vite` | 5.4.21 | **8.4.0** | advisory fixed only in 8.x; requires Node `^20.19 || >=22.12` |
+| `vitest` | 2.1.9 | **5.1.2** | the `tinypool` / API-server advisories are fixed from 5.x |
+| `@vitejs/plugin-react` | 4.7.0 | **6.3.0** | 6.x is the release that supports Vite 8 |
+| `postcss` | 8.4.47 | 8.5.34 | transitive fix, already non-major |
+
+`node -v` → **v22.23.2**, which satisfies both engines constraints.
+
+Verified after the upgrade:
+
+```
+$ npx tsc --noEmit            -> no output (clean)
+$ npx vitest run              -> Test Files 5 passed (5) | Tests 44 passed (44)
+$ npm run build               -> dist/assets/index-*.js 625.77 kB | built in 3.79s
+$ npm audit                   -> found 0 vulnerabilities
+$ npm audit --omit=dev        -> found 0 vulnerabilities
+```
+
+Vite 8 builds with Rolldown, so the chunk-size warning text differs from §5; the warning
+itself (625.77 kB > 500 kB) is unchanged and still accepted.
+
+**Kannada.** ಈಗ `npm audit` ಎರಡೂ ಸಂದರ್ಭದಲ್ಲಿ (ಎಲ್ಲಾ dependencies, ಮತ್ತು production ಮಾತ್ರ)
+**0 vulnerabilities** ತೋರಿಸುತ್ತದೆ. Vite 8 ನಲ್ಲಿ build ಒಡೆದಿಲ್ಲ - 44 test ಗಳು ಚೆನ್ನಾಗಿ
+ಓಡುತ್ತವೆ, TypeScript check ಶುದ್ಧ.
+
+### 15.2 PostgreSQL integration tests — and a deploy blocker they caught
+
+The suite had never run against PostgreSQL. Worse, it **could not**: `requirements.txt` had
+no PostgreSQL driver at all, so the application could only ever talk to SQLite no matter
+what `DATABASE_URL` said. `psycopg[binary]>=3.2,<4.0` is now a runtime dependency.
+
+`tests/test_postgres_integration.py` adds **11 integration tests** that create a throw-away
+database (`tp_it_<random>`), migrate it with Alembic, exercise it, and drop it. They are
+opt-in:
+
+```
+$env:TP_TEST_POSTGRES_URL = "postgresql+psycopg://tp_test:tp_test_only_pw@127.0.0.1:55432/tp_test"
+python -m pytest tests/test_postgres_integration.py -q
+```
+
+**Result: 11 passed** (15.83 s). What they cover, in order: connection and driver identity;
+Alembic reaches the script head; every model table exists; **foreign keys enforced**;
+**unique constraints enforced**; rollback discards an uncommitted row; project CRUD over
+HTTP; evidence upload with checksum; audit rows read back; report bytes and SHA-256
+round-trip; readiness assessment persisted with its dimension array.
+
+**The first run failed, and that was the point.** Alembic aborted with:
+
+```
+sqlalchemy.exc.IdentifierError: Identifier
+'uq_configuration_snapshots_project_id_configuration_name_side_version'
+exceeds maximum length of 63 characters
+```
+
+PostgreSQL truncates identifiers at 63 bytes; SQLite has no limit. The schema simply could
+not be created on the database the deployment targets. Renamed to
+`uq_config_snapshots_project_name_side_version` (45 characters) in both the model and the
+migration that creates it.
+
+Two smaller lessons came out of the same run, both now encoded in the test file:
+
+1. **Settings are a long-lived object.** Setting `DATABASE_URL` after import does not
+   redirect `migrations/env.py`, which reads `settings.database_url`. The first attempt
+   migrated the developer's SQLite file and every table was "missing" in PostgreSQL.
+2. **JSON null is not SQL null.** `where payload is not null` matched rows whose JSON
+   document was literally `null`. The test now pins the action it expects a payload on.
+
+**Kannada.** PostgreSQL ನಲ್ಲಿ schema ಸೃಷ್ಟಿಯಾಗುತ್ತಿರಲಿಲ್ಲ - ಒಂದು constraint ಹೆಸರು 63 ಅಕ್ಷರಕ್ಕಿಂತ
+ದೊಡ್ಡದಿತ್ತು. SQLite ಗೆ ಇದು ಸಮಸ್ಯೆ ಅಲ್ಲ, ಹಾಗಾಗಿ 329 test ಗಳು ಇದನ್ನು ಹಿಡಿಯಲಿಲ್ಲ. ಈಗ ಹೆಸರು ಚಿಕ್ಕದಾಗಿದೆ
+ಮತ್ತು 11 PostgreSQL test ಗಳು pass ಆಗುತ್ತವೆ.
+
+### 15.3 What the PostgreSQL suite deliberately does not do
+
+- It does not run in the default suite; without `TP_TEST_POSTGRES_URL` the 11 tests are
+  reported as **skipped**, so a laptop without Docker still gets a fast green run.
+- It does not test concurrency (two sessions racing on the same row). That needs its own
+  design, and pretending a single-threaded test proves it would be worse than saying so.
+- It does not cover the S3/S3-compatible storage backend; storage is still filesystem-only.

@@ -2567,3 +2567,67 @@ Everything from §1 to §7 still applies: phases 1–6 were not rebuilt, only ex
 
 **Kannada.** §8 ಮತ್ತು §9 ಹಳೆಯ ಸ್ಥಿತಿಯನ್ನು ತೋರಿಸುತ್ತವೆ. ಈಗಿನ ನಿಜವಾದ ಸಂಖ್ಯೆಗಳು ಮೇಲಿನ ಕೋಷ್ಟಕದಲ್ಲಿವೆ:
 backend 329, frontend 44, ಮತ್ತು UI, reports, Docker, Terraform ಎಲ್ಲವೂ ಇದೆ.
+
+---
+
+## 11. Update — 1 December 2026
+
+Three things changed after §10 was written. Each is verified; none is projected.
+
+### 11.1 The dependency tree is now clean
+
+`npm audit` and `npm audit --omit=dev` both report **0 vulnerabilities**. Reaching that
+needed the major toolchain upgrade the earlier report listed as "known limitation":
+Vite 5.4 → **8.4.0**, Vitest 2.1 → **5.1.2**, `@vitejs/plugin-react` 4.7 → **6.3.0**, on
+Node v22.23.2. The application's own dependency (React Router) is already on 7.18.7, the
+release that fixes the open-redirect advisory.
+
+Proof it still works: `tsc --noEmit` clean, **44/44** frontend tests pass, and
+`npm run build` produces `index-*.js` at 625.77 kB in 3.79 s.
+
+### 11.2 PostgreSQL is no longer theoretical
+
+The project had no PostgreSQL driver in `requirements.txt`, so it could not connect to the
+database its own deployment path targets. `psycopg[binary]>=3.2,<4.0` is now required, and
+`tests/test_postgres_integration.py` runs **11 integration tests** against a real
+`postgres:16-alpine` server: connection and driver, Alembic to head, every model table,
+foreign keys, unique constraints, rollback semantics, project CRUD over HTTP, evidence
+upload, audit rows, report bytes with SHA-256, and readiness assessment persistence.
+
+The first run failed, which is the useful part: a unique-constraint name was 72 bytes and
+PostgreSQL truncates at 63, so `alembic upgrade head` created nothing. SQLite has no such
+limit, so 329 tests had been passing over an unbuildable schema. Renamed to
+`uq_config_snapshots_project_name_side_version`.
+
+Run it with:
+
+```
+$env:TP_TEST_POSTGRES_URL = "postgresql+psycopg://tp_test:...@127.0.0.1:55432/tp_test"
+python -m pytest tests/test_postgres_integration.py -q    # 11 passed
+```
+
+Without the variable the 11 tests are skipped, keeping the default run fast.
+
+### 11.3 Docker is verified end to end
+
+`docker compose build` produces both images; `docker compose up -d --wait` reports
+`backend Up (healthy)` and `frontend Up (healthy)` **on the volume created by the previous
+release**, which is the upgrade path that first exposed the bug. Through nginx:
+`/api/v1/health` → 200 with application / configuration / storage / database all `ok`,
+`/` → 200, a deep link → 200, and an unauthenticated `/api/v1/projects` → 401.
+
+### 11.4 Current numbers
+
+| Measure | Value |
+|---|---|
+| Backend, SQLite | 329 passed (11 PostgreSQL tests skipped by default) |
+| Backend, PostgreSQL enabled | 11 passed |
+| Frontend | 44 passed |
+| npm advisories | 0 (production and development) |
+| Python advisories | 0 (`pip-audit`) |
+| Terraform | fmt clean, validate success, plan 45 add / 0 / 0, never applied |
+
+**Kannada.** ಮೂರು ಬದಲಾವಣೆ: (1) npm audit ಎರಡೂ ರೀತಿಯಲ್ಲಿ 0 - Vite 8, Vitest 5 ಗೆ ಏರಿಸಿದೆವು;
+(2) PostgreSQL ಗೆ ನಿಜವಾದ ಸಂಪರ್ಕ ಮತ್ತು 11 integration test - ಅದರಲ್ಲಿ ಒಂದು deployment blocker
+(63 ಅಕ್ಷರ ಮೀರಿದ constraint ಹೆಸರು) ಸಿಕ್ಕಿ ಸರಿಪಡಿಸಲಾಯಿತು; (3) Docker stack ಎರಡೂ container
+`healthy` ಆಗಿ ಚಾಲನೆಯಲ್ಲಿದೆ.

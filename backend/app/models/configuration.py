@@ -95,7 +95,7 @@ class ConfigurationSnapshot(Base):
             "configuration_name",
             "side",
             "version",
-            name="uq_configuration_snapshots_project_id_configuration_name_side_version",
+            name="uq_config_snapshots_project_name_side_version",
         ),
         # The detection query: newest snapshot per (project, type, side).
         Index(

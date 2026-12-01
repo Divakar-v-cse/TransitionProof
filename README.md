@@ -333,12 +333,12 @@ report.
 
 | Area | Result |
 |---|---|
-| Backend tests | **329 passed**, 0 failed, 0 skipped |
+| Backend tests | **329 passed** on SQLite + **11 passed** against PostgreSQL, 0 failed |
 | Frontend tests | **44 passed** (5 files, Vitest + Testing Library) |
 | Python dependencies | `pip-audit`: no known vulnerabilities |
-| npm dependencies | **0 production vulnerabilities**; 6 advisories remain in dev-only tooling |
+| npm dependencies | **0 vulnerabilities** in production *and* development (Vite 8, Vitest 5, React Router 7) |
 | Terraform | `fmt` clean, `validate` success, `plan` 45 add / 0 change / 0 destroy (never applied) |
-| Docker | both images build; see `docs/PHASE-14-GUIDE.md` §5 for one open runtime defect |
+| Docker | both images build; `docker compose up --wait` reports both containers healthy, API answers through nginx |
 
 Guides: `docs/PHASE-1-GUIDE.md` … `docs/PHASE-15-GUIDE.md`, plus
 `docs/TRANSITIONPROOF-COMPLETE-GUIDE.md` and `TRANSITIONPROOF_COMPLETE_PROJECT_DOCUMENTATION.pdf`.

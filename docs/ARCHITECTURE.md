@@ -401,3 +401,52 @@ Two choices carry the design: **append-only** tables (`verification_events`,
 **Kannada.** ಪ್ರತಿ ಪದರಕ್ಕೂ ಮಿತಿ ಇದೆ. Engine ಗೆ clock ಇಲ್ಲ - ಸಮಯವನ್ನು ಹೊರಗಿನಿಂದ ಕೊಡುತ್ತೇವೆ.
 ಆದ್ದರಿಂದಲೇ ಒಂದೇ ರೀತಿಯ ಫಲಿತಾಂಶ ಸಿಗುತ್ತದೆ. ಇತಿಹಾಸದ ಪಟ್ಟಿಗಳನ್ನು (audit, events, assessments)
 ಬದಲಾಯಿಸಲಾಗದು - ಅದೇ ನಮ್ಮ ಭರವಸೆ.
+
+---
+
+## 13. Persistence: one schema, two databases (updated 1 December 2026)
+
+The schema is written once, in `app/models/*.py`, and Alembic derives DDL from it. SQLite is
+the development and unit-test database; PostgreSQL is what `docker-compose`, Terraform (RDS)
+and `DATABASE_URL` actually deploy. That difference is now proven rather than assumed.
+
+**Driver.** `psycopg[binary]>=3.2,<4.0` is a runtime dependency. It was missing until
+1 December 2026, which meant the application could not open a PostgreSQL connection at all -
+a deployment blocker hidden by a green SQLite suite.
+
+**Three things SQLite cannot prove, and PostgreSQL does**
+
+| Behaviour | SQLite | PostgreSQL | Where it is asserted |
+|---|---|---|---|
+| Foreign keys | off unless `PRAGMA foreign_keys=ON` per connection | always enforced | `test_foreign_keys_are_enforced_by_the_database` |
+| Identifier length | no limit | 63 bytes, then `IdentifierError` | the bug below, plus `test_migrations_created_every_model_table` |
+| JSON columns | stored as TEXT | native `json`, returned as objects | `test_audit_rows_are_written_and_readable_on_postgres` |
+
+**The 63-byte rule bit once.** The unique constraint on
+`configuration_snapshots (project_id, configuration_name, side, version)` was named
+`uq_configuration_snapshots_project_id_configuration_name_side_version` - 72 characters.
+Alembic aborted before creating a single table on PostgreSQL, while 329 SQLite tests stayed
+green. Renamed to `uq_config_snapshots_project_name_side_version` (45) in the model and in
+the migration.
+
+**Alembic parity.** Migrations run in batch mode on SQLite (`render_as_batch=settings.is_sqlite`)
+because SQLite cannot `ALTER` most things; on PostgreSQL they run as written. The integration
+suite therefore executes the *real* migration path with a temporary `DATABASE_URL`, not
+`Base.metadata.create_all`, so a migration that only works under batch mode fails the tests.
+
+**How to run it**
+
+```
+docker run -d --name tp-pg -e POSTGRES_PASSWORD=... -e POSTGRES_USER=tp_test \
+  -e POSTGRES_DB=tp_test -p 55432:5432 postgres:16-alpine
+$env:TP_TEST_POSTGRES_URL = "postgresql+psycopg://tp_test:...@127.0.0.1:55432/tp_test"
+python -m pytest tests/test_postgres_integration.py -q
+```
+
+Each run creates `tp_it_<random>`, migrates it, and drops it with `WITH (FORCE)`. The
+application database is never touched; without the environment variable the 11 tests report
+as skipped.
+
+**Kannada.** schema ಒಂದೇ, ಆದರೆ database ಎರಡು. SQLite ನಲ್ಲಿ ಕಾಣದ ಮೂರು ವಿಷಯಗಳನ್ನು (foreign key,
+identifier ಉದ್ದ, JSON ಪ್ರಕಾರ) ಈಗ PostgreSQL test ಗಳು ಪರಿಶೀಲಿಸುತ್ತವೆ. 63 ಅಕ್ಷರ ಮೀರಿದ constraint
+ಹೆಸರಿನಿಂದ PostgreSQL ನಲ್ಲಿ schema ಸೃಷ್ಟಿಯೇ ಆಗುತ್ತಿರಲಿಲ್ಲ - ಈಗ ಸರಿಪಡಿಸಲಾಗಿದೆ.
