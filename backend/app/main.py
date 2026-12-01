@@ -101,6 +101,42 @@ TAGS_METADATA = [
             "Files are validated, hashed and stored under generated names."
         ),
     },
+    {
+        "name": "verifications",
+        "description": (
+            "Verification cases: register a rule against a project, execute it against the "
+            "stored evidence, read the append-only event history, and record a manual "
+            "override (which requires written justification)."
+        ),
+    },
+    {
+        "name": "configurations",
+        "description": (
+            "Expected and actual configuration snapshots, versioned per name and side, and "
+            "drift detection between a chosen pair."
+        ),
+    },
+    {
+        "name": "risks",
+        "description": (
+            "Risk assessment derived from open findings, remediation plans, and drift "
+            "resolution - the places where a finding stops being a finding."
+        ),
+    },
+    {
+        "name": "readiness",
+        "description": (
+            "Weighted readiness scoring with the gates that can lower a verdict, plus the "
+            "stored assessment history."
+        ),
+    },
+    {
+        "name": "audit and reports",
+        "description": (
+            "The append-only audit trail for a project, and immutable PDF/CSV/JSON reports "
+            "whose SHA-256 is returned with every download."
+        ),
+    },
 ]
 
 
