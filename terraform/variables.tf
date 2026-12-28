@@ -54,9 +54,77 @@ variable "az_count" {
 }
 
 variable "container_image" {
-  description = "Backend image reference. Built locally or in CI, never invented here."
+  description = <<-EOT
+    Backend image reference (registry/name:tag). Empty means: use the ECR repository
+    created by CREATE_ECR_REPOSITORY=true, and if there is none, the GHCR image this
+    template has always deployed (ghcr.io/divakar-v-cse/transitionproof-backend:latest).
+  EOT
   type        = string
-  default     = "ghcr.io/divakar-v-cse/transitionproof-backend:latest"
+  default     = ""
+}
+
+variable "create_ecr_repository" {
+  description = "Create a private ECR repository for the backend image (immutable tags, scan on push)."
+  type        = bool
+  default     = false
+}
+
+# --- Optional TLS / DNS ------------------------------------------------
+variable "domain_name" {
+  description = <<-EOT
+    Hostname the application is served on, e.g. app.example.com. Empty (the default) keeps
+    the deployment HTTP-only and creates no certificate, zone or DNS record.
+  EOT
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.domain_name == "" || can(regex("^([a-z0-9-]+\\.)+[a-z]{2,}$", lower(var.domain_name)))
+    error_message = "DOMAIN_NAME must be a lower-case DNS name such as app.example.com, or empty."
+  }
+}
+
+variable "certificate_arn" {
+  description = "Existing ACM certificate ARN. When empty and DOMAIN_NAME is set, a certificate is requested and DNS-validated."
+  type        = string
+  default     = ""
+}
+
+variable "route53_zone_id" {
+  description = "Existing Route 53 hosted zone for DOMAIN_NAME. Empty means: create one (see CREATE_ROUTE53_ZONE)."
+  type        = string
+  default     = ""
+}
+
+variable "create_route53_zone" {
+  description = "Create a hosted zone named ROUTE53_ZONE_NAME when no zone id is supplied."
+  type        = bool
+  default     = false
+}
+
+variable "route53_zone_name" {
+  description = "Apex of the zone to create, e.g. example.com. Required only with CREATE_ROUTE53_ZONE=true."
+  type        = string
+  default     = ""
+}
+
+# --- Optional alarm notifications --------------------------------------
+variable "create_alarm_topic" {
+  description = "Create an SNS topic the CloudWatch alarms publish to."
+  type        = bool
+  default     = false
+}
+
+variable "alarm_sns_topic_arn" {
+  description = "Existing SNS topic ARN for alarm actions. Wins over CREATE_ALARM_TOPIC. Empty and false = alarms are recorded silently."
+  type        = string
+  default     = ""
+}
+
+variable "alarm_email" {
+  description = "Email address subscribed to the created alarm topic. AWS sends a confirmation link; until it is clicked nothing is delivered."
+  type        = string
+  default     = ""
 }
 
 variable "container_cpu" {
@@ -133,6 +201,16 @@ variable "availability_zones" {
   EOT
   type        = list(string)
   default     = []
+}
+
+variable "offline_plan" {
+  description = <<-EOT
+    Validation mode: skip the provider's STS credential check so `terraform plan` can run
+    with no AWS account (CI, reviewers). Combine with AVAILABILITY_ZONES so no data source
+    is read either. Never use it for an apply.
+  EOT
+  type        = bool
+  default     = false
 }
 
 variable "tags" {

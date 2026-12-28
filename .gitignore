@@ -91,3 +91,8 @@ frontend/test-results/
 frontend/playwright-report/
 frontend/blob-report/
 frontend/.playwright/
+
+# Terraform plan output (binary, machine-specific)
+*.tfplan
+terraform/plan-*.bin
+terraform/tfplan.bin

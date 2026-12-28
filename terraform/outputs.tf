@@ -28,3 +28,25 @@ output "migration_command_hint" {
   description = "How to run migrations against the deployed database."
   value       = "Run the task once with the command: python -m alembic upgrade head"
 }
+
+# --- Optional pieces (empty / null when the feature is switched off) ----
+
+output "app_url" {
+  description = "Where the application is reachable: https://<DOMAIN_NAME> when TLS is on, otherwise the load balancer's own DNS name over HTTP."
+  value       = var.domain_name != "" ? "https://${var.domain_name}" : "http://${module.compute.alb_dns_name}"
+}
+
+output "certificate_arn" {
+  description = "ARN of the certificate the HTTPS listener uses, or null when TLS is disabled."
+  value       = module.edge.certificate_arn != "" ? module.edge.certificate_arn : null
+}
+
+output "ecr_repository_url" {
+  description = "URL of the ECR repository, or null when CREATE_ECR_REPOSITORY is false."
+  value       = try(module.ecr[0].repository_url, null)
+}
+
+output "alarm_topic_arn" {
+  description = "ARN of the SNS topic alarms publish to, or null when no topic is configured."
+  value       = local.alarm_action_arn != "" ? local.alarm_action_arn : null
+}

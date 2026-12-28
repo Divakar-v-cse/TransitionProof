@@ -1,0 +1,24 @@
+# REMOTE STATE - template.
+#
+# Local state is the default: this file exists only as an example. To use remote state:
+#
+#   1. create an S3 bucket (versioned, encrypted, public access blocked) and a DynamoDB
+#      table with a string partition key named `LockID` - both in the same region;
+#   2. copy this file to `backend.tf` and replace the placeholders;
+#   3. run `terraform init -migrate-state` and confirm moving the existing state.
+#
+# The bucket must already exist: Terraform cannot create the bucket that stores its own
+# state. Nothing in this repository creates it, and no credentials belong in this file.
+#
+# Why a lock table: without it two people applying at once can both write the state file
+# and the second write silently loses the first. S3 alone now supports a lockfile but the
+# DynamoDB table is the long-standing, explicit option and costs nothing at this size.
+terraform {
+  backend "s3" {
+    bucket         = "REPLACE-with-your-state-bucket"
+    key            = "transitionproof/terraform.tfstate"
+    region         = "ap-south-1"
+    encrypt        = true
+    dynamodb_table = "transitionproof-tf-lock"
+  }
+}

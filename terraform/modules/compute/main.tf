@@ -15,6 +15,22 @@ variable "kms_key_arn" { type = string }
 variable "database_secret_arn" { type = string }
 variable "log_group_name" { type = string }
 
+variable "certificate_arn" {
+  description = "ACM certificate for the HTTPS listener. Empty keeps the stack HTTP-only."
+  type        = string
+  default     = ""
+}
+
+variable "tls_enabled" {
+  description = <<-EOT
+    True when an HTTPS listener should exist. Derived from variables only: a certificate
+    created in the same run has an unknown ARN at plan time, and `count` / `dynamic` cannot
+    be driven by an unknown value. The ARN itself may be unknown - it is only an attribute.
+  EOT
+  type        = bool
+  default     = false
+}
+
 resource "aws_lb" "this" {
   name               = "${var.name}-alb"
   internal           = false
@@ -41,10 +57,39 @@ resource "aws_lb_target_group" "app" {
   }
 }
 
+# Port 80 forwards to the app when there is no certificate, and redirects to 443 when
+# there is one. Both behaviours live in one listener: a `dynamic` block is the only way
+# to include `redirect` conditionally, because HCL cannot put an `if` around a block.
 resource "aws_lb_listener" "http" {
   load_balancer_arn = aws_lb.this.arn
   port              = 80
   protocol          = "HTTP"
+
+  default_action {
+    type             = var.tls_enabled ? "redirect" : "forward"
+    target_group_arn = var.tls_enabled ? null : aws_lb_target_group.app.arn
+
+    dynamic "redirect" {
+      for_each = var.tls_enabled ? [1] : []
+      content {
+        port        = "443"
+        protocol    = "HTTPS"
+        status_code = "HTTP_301"
+      }
+    }
+  }
+}
+
+# Created only when TLS is on: an HTTPS listener without a certificate cannot be built,
+# and a plain-HTTP listener on 443 would be worse than no listener at all.
+resource "aws_lb_listener" "https" {
+  count = var.tls_enabled ? 1 : 0
+
+  load_balancer_arn = aws_lb.this.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+  certificate_arn   = var.certificate_arn
 
   default_action {
     type             = "forward"
@@ -134,7 +179,17 @@ resource "aws_ecs_task_definition" "app" {
     }]
     environment = [
       { name = "ENVIRONMENT", value = "production" },
-      { name = "STORAGE_BUCKET", value = var.bucket_name },
+      # These names are the application's own settings (app/core/config.py), not invented
+      # here: STORAGE_BACKEND=s3 plus S3_BUCKET/S3_REGION/S3_PREFIX is what makes the API
+      # read and write evidence in the bucket instead of a container-local folder.
+      # Without STORAGE_BACKEND the default is "local" and every upload would land on the
+      # task's ephemeral disk and vanish with it.
+      { name = "STORAGE_BACKEND", value = "s3" },
+      { name = "S3_BUCKET", value = var.bucket_name },
+      { name = "S3_REGION", value = var.region },
+      { name = "S3_PREFIX", value = "evidence" },
+      # One JSON object per line: the shape CloudWatch Logs Insights queries.
+      { name = "LOG_FORMAT", value = "json" },
       { name = "DATABASE_SECRET_ARN", value = var.database_secret_arn }
     ]
     logConfiguration = {
@@ -146,6 +201,16 @@ resource "aws_ecs_task_definition" "app" {
       }
     }
   }])
+
+  # ECS rejects a task definition with an empty image only at apply time, after the
+  # cluster and everything else exist. Catch it at plan time instead, with a message
+  # that says which two variables are in conflict.
+  lifecycle {
+    precondition {
+      condition     = var.container_image != ""
+      error_message = "No container image to deploy. Set CONTAINER_IMAGE, or set CREATE_ECR_REPOSITORY=true to create a repository for the image."
+    }
+  }
 }
 
 resource "aws_ecs_service" "app" {
@@ -177,3 +242,4 @@ output "cluster_name" { value = aws_ecs_cluster.this.name }
 output "service_name" { value = aws_ecs_service.app.name }
 output "alb_dns_name" { value = aws_lb.this.dns_name }
 output "alb_arn_suffix" { value = aws_lb.this.arn_suffix }
+output "alb_zone_id" { value = aws_lb.this.zone_id }
