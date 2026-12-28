@@ -12,7 +12,10 @@ variable "desired_count" { type = number }
 variable "bucket_name" { type = string }
 variable "bucket_arn" { type = string }
 variable "kms_key_arn" { type = string }
-variable "database_secret_arn" { type = string }
+variable "app_secret_arn" {
+  description = "Secrets Manager secret holding DATABASE_URL and SECRET_KEY, injected by ECS."
+  type        = string
+}
 variable "log_group_name" { type = string }
 
 variable "certificate_arn" {
@@ -123,6 +126,38 @@ resource "aws_iam_role_policy_attachment" "task_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
 }
 
+# The AWS-managed execution policy covers pulling the image and writing logs. It does NOT
+# include Secrets Manager, by design: the execution role can read exactly the secrets named
+# here and nothing else.
+#
+# Two permissions are needed, not one:
+#   * secretsmanager:GetSecretValue on the application secret, so the ECS agent can resolve
+#     the `secrets` block of the task definition at task start;
+#   * kms:Decrypt on the project key, because the secret is encrypted with that customer-
+#     managed key (the default aws/secretsmanager key would not need this, a CMK does).
+#
+# This is the execution role, not the task role: the application itself never calls Secrets
+# Manager and keeps no AWS credential in its process.
+resource "aws_iam_role_policy" "task_execution_secrets" {
+  name = "${var.name}-task-execution-secrets"
+  role = aws_iam_role.task_execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["secretsmanager:GetSecretValue"]
+        Resource = [var.app_secret_arn]
+      },
+      {
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = [var.kms_key_arn]
+      }
+    ]
+  })
+}
+
 resource "aws_iam_role" "task" {
   name = "${var.name}-task"
   assume_role_policy = jsonencode({
@@ -135,6 +170,12 @@ resource "aws_iam_role" "task" {
   })
 }
 
+# What the application's own process is allowed to do once it is running. It reads and
+# writes evidence in its bucket and needs the KMS key for S3 server-side encryption; nothing
+# else. There is deliberately no Secrets Manager permission here: DATABASE_URL and
+# SECRET_KEY are injected into the container by the ECS agent using the *execution* role
+# (above), so the application never needs an AWS credential to obtain them, and a compromise
+# of the running process cannot read the database master secret.
 resource "aws_iam_role_policy" "task" {
   name = "${var.name}-task-policy"
   role = aws_iam_role.task.id
@@ -145,11 +186,6 @@ resource "aws_iam_role_policy" "task" {
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket"]
         Resource = [var.bucket_arn, "${var.bucket_arn}/*"]
-      },
-      {
-        Effect   = "Allow"
-        Action   = ["secretsmanager:GetSecretValue"]
-        Resource = [var.database_secret_arn]
       },
       {
         Effect   = "Allow"
@@ -189,8 +225,22 @@ resource "aws_ecs_task_definition" "app" {
       { name = "S3_REGION", value = var.region },
       { name = "S3_PREFIX", value = "evidence" },
       # One JSON object per line: the shape CloudWatch Logs Insights queries.
-      { name = "LOG_FORMAT", value = "json" },
-      { name = "DATABASE_SECRET_ARN", value = var.database_secret_arn }
+      { name = "LOG_FORMAT", value = "json" }
+    ]
+    # These two names are the application's own settings (app/core/config.py) and are the
+    # reason the container can start with ENVIRONMENT=production:
+    #   DATABASE_URL - a postgresql+psycopg URL with sslmode=require, assembled by the
+    #                  database module from the RDS endpoint and the generated password;
+    #   SECRET_KEY   - a 64-character random JWT signing key; Settings refuses to start in
+    #                  production with the placeholder or with anything under 32 characters.
+    # The ECS agent resolves the values through the execution role at task start. They are
+    # not visible in `describe-tasks` or in the console's environment list, and they are not
+    # written to this task definition in plain text.
+    # `:KEY::` selects one JSON key of the secret; the empty version field between the two
+    # colons means "the current version" (AWSCURRENT).
+    secrets = [
+      { name = "DATABASE_URL", valueFrom = "${var.app_secret_arn}:DATABASE_URL::" },
+      { name = "SECRET_KEY", valueFrom = "${var.app_secret_arn}:SECRET_KEY::" }
     ]
     logConfiguration = {
       logDriver = "awslogs"

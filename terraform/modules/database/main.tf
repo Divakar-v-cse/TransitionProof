@@ -64,3 +64,24 @@ resource "aws_secretsmanager_secret_version" "db" {
 output "endpoint" { value = aws_db_instance.this.address }
 output "secret_arn" { value = aws_secretsmanager_secret.db.arn }
 output "instance_id" { value = aws_db_instance.this.identifier }
+
+# The URL SQLAlchemy is actually given (DATABASE_URL). The application reads one URL, not
+# five separate parts, so the parts are assembled here - next to the password and the
+# endpoint that they describe - and handed to the app-secrets module as one sensitive value.
+#
+# Every component goes through urlencode(): the generated password deliberately contains
+# characters such as # % + ? = that terminate a URL's userinfo or query string if left raw.
+# urlencode() is the query-string encoder (a space becomes "+"), which is safe here because
+# the generator's alphabet has no spaces; raw "+" in the password becomes %2B.
+#
+# sslmode=require makes the driver refuse a plaintext connection. RDS always serves TLS, and
+# "require" encrypts without pinning the RDS CA (verify-full would need the RDS CA bundle
+# mounted in the image); it is still strictly better than the libpq default of "prefer".
+output "database_url" {
+  description = "SQLAlchemy URL for the RDS instance, with sslmode=require."
+  # No literal credential is on the value line: username, password, host, port and database
+  # name are all interpolations (the password exists only in Terraform state and Secrets
+  # Manager). The scanner matches the URL shape alone, so the opt-out sits on that line.
+  value     = "postgresql+psycopg://${urlencode(var.db_username)}:${urlencode(random_password.db.result)}@${aws_db_instance.this.address}:${aws_db_instance.this.port}/${urlencode(var.db_name)}?sslmode=require" # secret-scan: ignore - HCL interpolations only, no literal credential
+  sensitive = true
+}

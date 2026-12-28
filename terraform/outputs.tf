@@ -19,6 +19,11 @@ output "database_secret_arn" {
   value       = module.database.secret_arn
 }
 
+output "app_secret_arn" {
+  description = "Secrets Manager ARN whose DATABASE_URL and SECRET_KEY keys are injected into the ECS task."
+  value       = module.app_secrets.secret_arn
+}
+
 output "ecs_cluster" {
   description = "ECS cluster name."
   value       = module.compute.cluster_name

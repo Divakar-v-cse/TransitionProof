@@ -103,6 +103,17 @@ module "database" {
   kms_key_arn        = module.security.kms_key_arn
 }
 
+# Runtime secrets the API is given by ECS: DATABASE_URL (composed from the RDS endpoint and
+# the generated password) and SECRET_KEY (generated here). One secret, one KMS key, one ARN
+# to grant - and neither value is ever written into the task definition in plain text.
+module "app_secrets" {
+  source = "./modules/app_secrets"
+
+  name         = local.name
+  kms_key_arn  = module.security.kms_key_arn
+  database_url = module.database.database_url
+}
+
 module "compute" {
   source = "./modules/compute"
 
@@ -120,7 +131,7 @@ module "compute" {
   bucket_name         = module.storage.bucket_name
   bucket_arn          = module.storage.bucket_arn
   kms_key_arn         = module.security.kms_key_arn
-  database_secret_arn = module.database.secret_arn
+  app_secret_arn      = module.app_secrets.secret_arn
   log_group_name      = module.monitoring.log_group_name
   certificate_arn     = module.edge.certificate_arn
   tls_enabled         = local.tls_enabled
