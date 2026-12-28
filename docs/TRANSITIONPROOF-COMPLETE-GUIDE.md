@@ -3312,6 +3312,26 @@ belong to the previous two-job workflow and show `failure` — the backend job f
 `Lint` step in those snapshots. They are not runs of this workflow. Run #8 is the first
 execution of the six-job pipeline and the first green CI run on `main`.
 
+**Second run — both fixes verified.** Commit `4a3a28d` (the Phase H commit: Playwright HTML
+reporter, boto3 in the backend image, this section) was pushed at 09:47 UTC and run #9,
+[id `52269316516`](https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52269316516),
+completed with **all six jobs successful** again (28 December 2026 09:47:14 → 09:50:36 UTC):
+
+| Job | Conclusion | Duration | What it proves |
+|---|---|---|---|
+| Security (dependency audit and secret scan) | success | 19 s | audits and secret scan still clean |
+| Backend (lint, migrate, test) | success | 1 m 50 s | lint, migrations, check_setup and the 444-test suite with PostgreSQL on the new commit |
+| Terraform (fmt, validate, plan) | success | 17 s | fmt, init, validate and both offline plans |
+| Frontend (types, tests with coverage, build) | success | 28 s | both type checks, coverage thresholds, build |
+| End-to-end (Playwright journeys) | success | 43 s | the eight journeys, and the `Upload Playwright report` step succeeded; the `playwright-report` artifact (195 KB) is attached |
+| Docker images build | success | 1 m 07 s | the backend image **with boto3** built (step 09:49:43 → 09:50:11) and the frontend image built |
+
+Run #9 has six artifacts: `playwright-report` (195 KB), `backend-test-results` (8.28 KB),
+`frontend-coverage` (170 KB), `frontend-dist` (175 KB) and the two buildx build records. Its
+only annotations are the five Node 20 deprecation notices — the "No files were found"
+warning is gone. The e2e job's steps, read from the GitHub API, list `Journeys` and
+`Upload Playwright report` both as success.
+
 ### 13.3 Docker verification
 
 **On GitHub's runner it is proven; on this machine it is not.** The `Docker images build` job
@@ -3350,9 +3370,10 @@ locally by blocking the boto3 import in a fresh interpreter and calling `get_sto
 `requirements.txt` **and** `requirements-s3.txt` in both stages (a few MB more in the image;
 nothing else changes). The wheel resolution for the combined pair was checked locally with
 `pip wheel -r requirements.txt -r requirements-s3.txt` (44 wheels, including boto3 1.45.8,
-botocore 1.45.8, reportlab 4.5.1, psycopg-binary 3.3.11); the rebuilt image itself is
-verified by the next run of the `Docker images build` job, because Docker is not installed
-here.
+botocore 1.45.8, reportlab 4.5.1, psycopg-binary 3.3.11). The rebuilt image was verified by
+run #9 of the `Docker images build` job, where `Build backend image` succeeded on the commit
+that adds boto3 (step 09:49:43 → 09:50:11 UTC); Docker is not installed here, so that build
+is the only image-build evidence for the change.
 
 Exact commands to run where Docker is available (from the repository root):
 
