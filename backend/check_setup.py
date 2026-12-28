@@ -124,10 +124,18 @@ def main() -> int:
     failures = sum(1 for ok, _ in results if not ok)
     # A missing .env and a placeholder secret are warnings, not blockers,
     # because both defaults still allow local development.
+    #
+    # The `.env` row has to be excluded explicitly: its label contains "MISSING",
+    # which is the word the blocker rule below looks for. Without this exclusion a
+    # clean CI checkout - which has no .env by design, only environment variables -
+    # reported a blocking problem and the job failed on the very check meant to pass.
+    warning_prefixes = (".env file ", "SECRET_KEY is still the placeholder")
     blocking = [
         ok
         for ok, label in results
-        if not ok and ("MISSING" in label or "NOT writable" in label or "Python" in label)
+        if not ok
+        and not label.startswith(warning_prefixes)
+        and ("MISSING" in label or "NOT writable" in label or "Python" in label)
     ]
 
     print("-" * 68)

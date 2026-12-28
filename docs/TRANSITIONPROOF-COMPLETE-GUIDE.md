@@ -5,6 +5,11 @@
 Repository: <https://github.com/Divakar-v-cse/TransitionProof>
 Audit date: 2026-11-28 · Commit audited: `2677c0d`
 
+> **Current state (28 December 2026).** §12 records the release state through Phase H: 444 backend
+> tests, 81 frontend unit tests, 12 Playwright tests, Terraform and CI validation, the security
+> audit and the remaining blockers. Sections 1–9 are the historical Phase 1–6 audit and §10–§11
+> the December updates; where they disagree with §12, §12 is the measured record.
+
 > Every fact in this guide was read from the repository or produced by a command that was
 > actually executed. Where something does not exist, it says so. There is no invented code,
 > no invented test result, and no invented percentage.
@@ -2631,3 +2636,544 @@ release**, which is the upgrade path that first exposed the bug. Through nginx:
 (2) PostgreSQL ಗೆ ನಿಜವಾದ ಸಂಪರ್ಕ ಮತ್ತು 11 integration test - ಅದರಲ್ಲಿ ಒಂದು deployment blocker
 (63 ಅಕ್ಷರ ಮೀರಿದ constraint ಹೆಸರು) ಸಿಕ್ಕಿ ಸರಿಪಡಿಸಲಾಯಿತು; (3) Docker stack ಎರಡೂ container
 `healthy` ಆಗಿ ಚಾಲನೆಯಲ್ಲಿದೆ.
+
+---
+
+## 12. Release state — 28 December 2026 (supersedes §10 and §11)
+
+§10 and §11 recorded the repository as it stood after Phases 11–15. This section records what
+the repository is on 28 December 2026, after the A–H completion pass. Every number, count and
+message in this section was produced by a command run in this workspace on this date; the few
+things that could not be run here (a Docker build, a `terraform apply`, a GitHub Actions run)
+are named as such and are not presented as verified.
+
+Where a figure here differs from an earlier section, this section is the measured one.
+
+### 12.1 Backend architecture
+
+| Layer | Location | What it owns |
+|---|---|---|
+| Entry point | `app/main.py` | `create_app()` factory, OpenAPI metadata, `RequestContextMiddleware`, one error envelope |
+| Probes | `app/api/probes.py` | `/health`, readiness and liveness outside the versioned prefix |
+| API v1 | `app/api/v1/router.py` | One aggregator that mounts ten resource routers |
+| Schemas | `app/schemas/` | Pydantic request/response models, separate from ORM models |
+| Services | `app/services/` | Business rules: projects, evidence, storage, tokens, users, audit, reports, readiness, risk, configuration, file validation |
+| Verification engine | `app/verification/` | Pure rule functions: `rules.py`, `drift.py`, `risks.py`, `readiness.py` |
+| Persistence | `app/models/`, `app/db/` | SQLAlchemy 2 models, session factory, dialect-aware column types |
+| Config | `app/core/config.py` | One `Settings` object read from environment (and optional `.env`) |
+| Cross-cutting | `app/core/` | Security (Argon2id, JWT), errors, middleware, structured logging, time, enums |
+
+Measured API surface, read from the generated OpenAPI document: **46 paths, 58 operations,
+11 tag groups** (`audit and reports`, `auth`, `configurations`, `evidence`, `projects`,
+`readiness`, `risks`, `service`, `system`, `users`, `verifications`).
+
+Design rules the code enforces, not just documents:
+
+* **One error envelope.** Every failure — validation, auth, not-found, unexpected 500 — leaves
+  through the same JSON shape with a stable error code, so the frontend has one branch to write.
+* **A rule never returns PASSED because a file exists.** `verification/rules.py` is data plus a
+  pure function over bytes; an unparseable file, or one that says nothing about the question,
+  is `NEEDS_REVIEW`. A screenshot or a PDF is never pretended to be understood.
+* **Readiness is weighted arithmetic with gates.** Ten dimensions, weights summing to 100, four
+  levels (90–100 `READY`, 75–89 `CONDITIONALLY_READY`, 50–74 `NEEDS_IMPROVEMENT`, 0–49
+  `NOT_READY`); a gate cannot be traded away by another dimension's score.
+* **Risks and drift are derived, deterministic rules.** Each stored risk names the rule that
+  raised it (`VRF-FAILED`, `EVD-MISSING`, `DRF-CRITICAL`, …); nothing is learned or guessed.
+* **Reports are snapshots in three formats.** PDF, CSV and JSON rendered from the stored rows
+  once, stored as bytes with their SHA-256. A report quoted next month matches the screen it
+  was generated from; reportlab is a declared runtime dependency because rendering is a core
+  feature, not an optional extra.
+* **Audit recording never breaks the action it describes.** A failed audit insert is logged
+  and swallowed; the helper strips anything resembling a token or password before writing.
+
+Persistence is SQLAlchemy 2 on SQLite (development default) or PostgreSQL through `psycopg`
+(declared in `requirements.txt` since §11.2). There are **10 Alembic revisions**; on this date
+`alembic upgrade head` applied all ten to a fresh database and `alembic check` reported
+"No new upgrade operations detected."
+
+The backend test suite is **23 modules, 444 tests** — see §12.11 for the per-module counts and
+the executed result.
+
+### 12.2 Frontend architecture
+
+| Concern | Choice (as installed) |
+|---|---|
+| UI | React 18.3.1, React Router 7.18.7, Recharts 2.12.7 |
+| Build | Vite 8.4.0, TypeScript 5.6.2, Tailwind CSS 3.4.13 |
+| Unit tests | Vitest 5.1.2, Testing Library, jsdom 31.3.0, `@vitest/coverage-v8` |
+| Accessibility | axe-core 4.10.2 driven from the Vitest route sweep |
+| Browser tests | Playwright 1.66.1, Microsoft Edge by default, bundled Chromium in CI |
+
+Structure: **18 pages** (`src/pages/*.tsx`) behind **19 route entries** in `src/App.tsx` —
+public `/login` and `/register`; protected `/`, `/projects`, `/projects/new`,
+`/projects/:id`, `/projects/:id/edit`; ten per-project workspaces (evidence, verifications,
+configurations, drifts, risks, remediation, readiness, audit, reports, detail); `/profile`;
+admin-only `/admin/users`; and a catch-all not-found route.
+
+Supporting modules: `src/lib/api.ts` is the only place `fetch` is called — it attaches the
+bearer token, parses the one error envelope, clears the token and broadcasts
+`UNAUTHORIZED_EVENT` on a 401; `src/lib/auth.tsx` holds the `AuthProvider` context;
+`src/components/` holds `Layout`, `ProjectNav` and the shared `ui.tsx` primitives
+(`Spinner`, form field, status badge, empty state, error panel).
+
+What the tests prove, and what they do not:
+
+* 81 unit tests in 7 files exercise every route at least once and run an **axe-core sweep over
+  every page**; the two real accessibility defects that sweep found (an unlabelled status
+  filter on Projects, an unlabelled level filter on Risks) were fixed in the application.
+* Coverage floors live in `vitest.config.ts` — statements 60, branches 45, functions 45,
+  lines 60 — so deleting tests fails the run instead of quietly lowering a number.
+* Playwright drives the **production bundle** (`vite build` then `vite preview`), with every
+  `/api/v1` request answered by `page.route`: 8 critical journeys and 4 screenshot baselines,
+  all green on Windows + Edge on this date.
+* The screenshot baselines are platform-specific (Windows + Edge). `visual.spec.ts` skips
+  itself elsewhere; the Linux CI job runs the 8 journeys and skips the 4 visual comparisons.
+* jsdom applies no CSS layout, so the unit suite cannot see a broken layout — that is exactly
+  why the real-browser suite exists. Neither suite hits a live backend.
+
+### 12.3 PostgreSQL concurrency
+
+SQLite serialises writers with a database-wide lock, so a "concurrent" bug cannot be observed
+on it. The PostgreSQL suites are therefore a separate, **opt-in** pair of modules that run only
+when `TP_TEST_POSTGRES_URL` is set:
+
+| Module | Tests | What it does |
+|---|---|---|
+| `tests/test_postgres_integration.py` | 11 | Driver and server identity, Alembic to head, every table present, foreign keys and unique constraints enforced, rollback, project CRUD over HTTP, evidence upload, audit rows, report bytes + SHA-256, readiness persistence |
+| `tests/test_postgres_concurrency.py` | 13 | Two sessions on **separate connections**, synchronised with `threading.Barrier` |
+
+The concurrency module covers: an uncommitted update or insert invisible to another session;
+two writers updating the same project (both commit — last write wins, nothing is lost
+silently); updates to different fields; `SELECT … FOR UPDATE NOWAIT` failing while a lock is
+held; `FOR UPDATE` blocking until the holder commits; a duplicate-evidence race leaving exactly
+one row; a duplicate storage key rejected even for different bytes; a duplicate project-name
+race creating one project; rollback discarding only its own work; a lock still available after
+a rolled-back holder; two sessions locking rows in the same order and not deadlocking; and the
+opposite locking order raising a real deadlock error from the server.
+
+Each run creates a throw-away database named `tp_it_<random>` from the URL's maintenance
+database and drops it afterwards; no application database is touched. When the variable is
+unset both modules skip, which keeps the default `pytest` run fast.
+
+How this was run on 28 December 2026:
+
+```powershell
+# PostgreSQL 16.2 from the pgserver 0.1.4 wheel bundled in the virtual environment,
+# started on 127.0.0.1:55432 with role tp_test (LOGIN CREATEDB) and database tp_test.
+$env:TP_TEST_POSTGRES_URL = "postgresql+psycopg://tp_test:tp_test_only_pw@127.0.0.1:55432/tp_test"
+python -m pytest -q          # 444 passed, 0 skipped
+```
+
+The 63-byte constraint-name defect from §11.2 stays fixed: a unique-constraint name longer
+than PostgreSQL's identifier limit had silently produced an empty schema on the first
+PostgreSQL run.
+
+### 12.4 S3 storage and configuration
+
+Evidence bytes sit behind the `StorageBackend` protocol in `app/services/storage.py`
+(`save`, `iter_chunks`, `exists`, `delete`, `check`). Two implementations exist:
+`LocalFileStorage` (default) and `S3Storage` (`app/services/s3_storage.py`), selected by
+`STORAGE_BACKEND=local|s3`. The evidence service does not know which one answered.
+
+| Property | Behaviour |
+|---|---|
+| Key layout | `<S3_PREFIX>/<project_id>/<uuid4-hex><extension>` (prefix defaults to `evidence`) |
+| Filename safety | The user's filename is never part of a key; a key arriving for read or delete is re-validated (`_checked_key`) and absolute keys, `..`, backslashes, keys outside the prefix and non-normalised keys are refused |
+| Size limit | Enforced **before** any upload: the stream is spooled (memory up to 8 MiB, temp file beyond), hashed and size-checked while spooling; an empty file is refused; nothing is stored if a check fails |
+| Integrity metadata | Each object carries `sha256`, `size-bytes`, `project-id` as S3 metadata plus a guessed or supplied `Content-Type`; the row stores the same checksum |
+| Encryption | No SSE header unless `S3_KMS_KEY_ID` is set; with it the upload requests `aws:kms` with that key id. Without it the bucket's default encryption applies (the Terraform bucket is SSE-KMS encrypted by default) |
+| Credentials | Deliberately absent from `Settings`: boto3 resolves `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`, `~/.aws`, SSO, or the ECS task role. Nothing to leak in a config dump, a log line or the OpenAPI document |
+| Access model | No `ACL` argument on upload and no public URLs: objects follow the bucket policy, and every download is streamed through the authorised API endpoint |
+| Backend switching | Copies nothing. Rows whose bytes are in the other backend report missing (`storage_missing`, 404 on download). Moving data is an explicit copy job, never a side effect of a config change |
+| Failure handling | Missing object → `StorageFailureError` → 404, not a 500. A failed upload or delete is logged with bucket, key and exception class only |
+| Health | `check()` calls `HeadBucket`; `GET /api/v1/health` reports the storage component and `describe_storage()` names the backend (`local` or `s3:<bucket>/<prefix>`) without secrets |
+| Packaging | boto3 lives in `requirements-s3.txt` (also pulled by `requirements-dev.txt`), imported lazily: a disk-backed deployment carries no AWS SDK, and selecting `s3` without boto3 fails loudly at startup rather than on the first upload |
+
+Configuration is entirely environment: `STORAGE_BACKEND`, `S3_BUCKET` (required when `s3`),
+`S3_PREFIX`, `S3_REGION`, `S3_ENDPOINT_URL` (MinIO / LocalStack), `S3_ADDRESSING_STYLE`
+(`auto` or `path`), `S3_KMS_KEY_ID`. `Settings` refuses an unknown backend name and refuses
+`s3` without a bucket at startup.
+
+In the Terraform stack the ECS task runs with `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_REGION`
+and `S3_PREFIX=evidence`; its task role is limited to `s3:GetObject`, `s3:PutObject`,
+`s3:DeleteObject`, `s3:ListBucket` on that bucket and its objects, `kms:Decrypt` /
+`kms:GenerateDataKey` on the project key, and `secretsmanager:GetSecretValue` on the database
+secret. The bucket has versioning enabled, default SSE-KMS with a bucket key, and all four
+public-access blocks set.
+
+The S3 backend has **36 tests** against moto's in-process S3 (no AWS account, no bucket, no
+credentials): round trip, key layout, metadata and content type, KMS request only when
+configured, empty and oversized refusal *before* upload, missing-object behaviour, idempotent
+delete, traversal-shaped keys refused, keys outside the prefix refused, bad extensions refused,
+startup validation of the backend and bucket, API-level upload/download/delete, the duplicate
+upload removing the second object, and switching back reporting the evidence as missing.
+
+### 12.5 Structured logging
+
+`app/core/logging.py` replaces `print()` with four pieces:
+
+1. **Context** — `log_context(...)` opens a per-request scope and `bind_log_context(...)`
+   mutates the current context. The context is a mutable dict inside a `ContextVar` on
+   purpose: FastAPI runs `def` dependencies in a worker thread that receives a *copy* of the
+   context, and only mutation of the shared dict is visible back in the request task. Each
+   request therefore logs with its `request_id`, `user_id` and `project_id` on every line
+   without each call site passing them.
+2. **Filter** — `LogContextFilter` copies those values onto every `LogRecord`, filling a dash
+   where a value is unknown.
+3. **Formatters** — `TextFormatter` for a terminal and `JsonFormatter` (one JSON object per
+   line, parseable by CloudWatch Logs Insights) for a log shipper. Both redact the final
+   string, including tracebacks.
+4. **Handlers** — stdout and a size-rotating file (`LOG_MAX_BYTES`, `LOG_BACKUP_COUNT`, default
+   5 MB × 5 ≈ 30 MB ceiling), plus age-based pruning at startup (`LOG_RETENTION_DAYS`, default
+   14; `0` disables). `LOG_TO_FILE=false` gives console-only for containers that ship stdout.
+
+Redaction is the second line of defence, not a licence to log secrets. Passwords in
+`key=value` and `key: value` forms, bearer tokens, bare JWTs, AWS access key ids, credentials
+inside database URLs, private-key blocks, quoted secrets in dict reprs, and sensitive keys in
+`extra` are replaced with `[REDACTED]`; prose that merely contains the word "password" without
+a value is left alone. The redactor is idempotent. What never reaches a line: passwords,
+password hashes, JWTs, API keys, `Authorization` headers and the contents of uploaded evidence
+(evidence lines carry id, size, category and checksum status only).
+
+The request middleware honours an incoming `X-Request-ID` or generates a 12-hex one, echoes it
+on the response, and adds `X-Process-Time-ms`. A login failure line carries no user id; an id
+from one request never leaks into the next.
+
+**55 logging tests** cover the redaction matrix, context isolation, both formatters, rotation
+from settings, pruning (including the boundary and the disabled case), JSON output, and
+end-to-end assertions that the request id header is echoed and logged, that an authenticated
+request logs the user id, that a project-scoped request logs the project id, and that evidence
+content never reaches the log.
+
+In the Terraform stack the task sets `LOG_FORMAT=json` and ships stdout to a CloudWatch log
+group; the image creates `/app/logs` owned by the unprivileged user so file logging also works
+inside the container.
+
+### 12.6 Terraform infrastructure
+
+Terraform **1.9.8**, AWS provider `~> 5.60`, random provider `~> 3.6`. State is local by
+default; `terraform/backend.tf.example` is an S3 + DynamoDB lock template that is never copied
+automatically, and no backend block is hard-coded.
+
+| Module | Owns |
+|---|---|
+| `networking` | VPC, public and private subnets across the AZ list, internet gateway, one NAT gateway (deliberate cost trade-off), route tables and associations |
+| `security` | Customer-managed KMS key and three security groups: ALB (HTTPS in), ECS (only from the ALB), RDS (only from ECS), with explicit egress |
+| `storage` | Evidence bucket: versioning, default SSE-KMS with bucket key, all four public-access blocks |
+| `database` | RDS PostgreSQL 16 subnet group and instance (`db.t4g.micro`, 20→100 GB, encrypted with the project key, not publicly accessible, 7-day backups, deletion protection on, final snapshot kept), random password, Secrets Manager secret holding username / password / host / port / dbname |
+| `compute` | ECS cluster, task execution role, task role, task definition (Fargate, 512 CPU / 1024 memory), service (2 tasks), ALB with HTTP listener and an HTTPS listener when TLS is configured, target group, CloudWatch log configuration, environment including `STORAGE_BACKEND=s3`, `S3_*`, `LOG_FORMAT=json` |
+| `monitoring` | Log group (30-day retention) and three CloudWatch alarms: ALB 5xx, unhealthy hosts, database CPU |
+| `ecr` (optional) | Repository and a lifecycle policy, created only when `create_ecr_repository=true` |
+| `alerts` (optional) | SNS topic and optional email subscription (`create_alarm_topic`, `alarm_email`); an existing topic ARN wins via `alarm_sns_topic_arn`; an email subscription stays `PendingConfirmation` until a human clicks the link |
+| `edge` (optional) | ACM certificate, Route 53 validation record, optional hosted zone (`create_route53_zone` + `route53_zone_name`) |
+| `dns` (optional) | The alias record that publishes the load balancer under `domain_name` |
+
+Optional features are driven by `create_ecr_repository`, `domain_name` with either
+`certificate_arn` or `route53_zone_id`, or `create_route53_zone` + `route53_zone_name`;
+`create_alarm_topic` + `alarm_email` or `alarm_sns_topic_arn`; `container_image` overrides the
+image (otherwise the ECR repository when created, otherwise
+`ghcr.io/divakar-v-cse/transitionproof-backend:latest`). `offline_plan=true` turns off the
+provider's credential check so `plan` runs with placeholder credentials and no AWS account.
+
+Executed on this date with Terraform 1.9.8 on Windows:
+
+| Command | Result |
+|---|---|
+| `terraform fmt -check -recursive` | exit 0 |
+| `terraform init -backend=false -input=false` | providers installed, no backend |
+| `terraform validate` | "Success! The configuration is valid." |
+| `terraform plan -var-file=ci-plan.tfvars.json` | **45 to add**, 0 change, 0 destroy |
+| same + `domain_name`, `create_route53_zone`, `route53_zone_name`, `create_ecr_repository`, `create_alarm_topic`, `alarm_email` | **55 to add**, 0 change, 0 destroy |
+| same + `domain_name`, `certificate_arn`, `route53_zone_id` | **47 to add**, 0 change, 0 destroy |
+| `domain_name` alone (no certificate, no zone) | refused by a resource precondition at `modules/edge/main.tf`: "DOMAIN_NAME is set without CERTIFICATE_ARN, so ACM needs a DNS validation record. Set ROUTE53_ZONE_ID … or CREATE_ROUTE53_ZONE=true with ROUTE53_ZONE_NAME." |
+
+**Known gap before a first `terraform apply` (found during this review, not hidden).**
+The stack has never been applied, and reading the task definition against
+`app/core/config.py` shows two wires that are not connected:
+
+* The task runs with `ENVIRONMENT=production`, and `Settings` refuses to start in production
+  with the placeholder `SECRET_KEY` or a key shorter than 32 characters. The task definition
+  does not inject `SECRET_KEY`.
+* The task receives `DATABASE_SECRET_ARN` as a plain environment variable, but the application
+  does not read that name; it reads `DATABASE_URL`. The secret stores username, password,
+  host, port and dbname as separate JSON keys, so ECS `secrets` cannot assemble a URL from them
+  alone.
+
+A first apply would therefore create the infrastructure and start tasks that exit at import.
+The plan, validate and format results above are real; "ready to apply" is not claimed. The
+fix is small and belongs to whichever change first applies the stack: generate a `SECRET_KEY`
+into Secrets Manager and inject it (and a composed `DATABASE_URL`, or the individual parts with
+application support) through the container's `secrets` block, add the matching
+`secretsmanager:GetSecretValue` permission to the execution role, and re-run the three plans.
+
+### 12.7 CI/CD pipeline
+
+`.github/workflows/ci.yml` triggers on push to `main`, pull requests to `main`, and
+`workflow_dispatch`. It declares `permissions: contents: read` at workflow level, one
+concurrency group per ref with `cancel-in-progress: true`, and has **six jobs**:
+
+| Job | Runs on | Steps |
+|---|---|---|
+| `backend` | ubuntu-latest, working-directory `backend` | PostgreSQL 16-alpine service container with health check; Python 3.12 with pip cache; `pip install -r requirements-dev.txt`; `ruff check .`; `alembic upgrade head` then `alembic check`; `python check_setup.py`; `pytest -q --junitxml=test-results.xml` with `TP_TEST_POSTGRES_URL` pointing at the service; uploads the JUnit XML |
+| `frontend` | ubuntu-latest, `frontend` | Node 22 with npm cache; `npm ci --no-audit --no-fund`; `npm run lint` (application types); `npm run test:types` (test types); `npm run test:coverage` (thresholds from `vitest.config.ts`); `npm run build`; uploads `coverage/` and `dist/` |
+| `e2e` | ubuntu-latest, `frontend` | Node 22; `npm ci`; `npx playwright install --with-deps chromium`; `npx playwright test` with `PLAYWRIGHT_CHANNEL=chromium`; uploads `test-results/` and `playwright-report/` |
+| `security` | ubuntu-latest | `pip-audit -r backend/requirements.txt --ignore-vuln CVE-2026-137940`; `npm audit --omit=dev --audit-level=high` in `frontend`; `python scripts/secret_scan.py` |
+| `terraform` | ubuntu-latest, `terraform` | `hashicorp/setup-terraform` 1.9.8 (`terraform_wrapper: false`); placeholder AWS environment with metadata disabled; `fmt -check -recursive`; `init -backend=false -input=false`; `validate`; two offline plans (default and all optional features) from `ci-plan.tfvars.json` |
+| `docker` | ubuntu-latest, needs `backend` and `frontend` | `docker/setup-buildx-action`, then `docker/build-push-action` for `./backend` and `./frontend` with `push: false` |
+
+Every job is read-only: nothing deploys, pushes an image or needs an AWS credential; the
+Terraform job plans with placeholder values and `offline_plan=true`, so no request leaves the
+runner.
+
+Validation actually executed on this date:
+
+* `actionlint` 1.7.7 on the workflow: exit 0, no findings.
+* YAML parses; jobs evaluate to `backend, frontend, e2e, security, terraform, docker`; event
+  keys are `push, pull_request, workflow_dispatch`.
+* The workflow has **never run on GitHub** — there is no GitHub authentication in this
+  environment (§12.12). Its steps were executed by hand on Windows, not by the runner; the
+  Linux-specific parts (`--with-deps chromium`, service containers, buildx) are unverified
+  until the first push.
+
+One real defect was found in the hand-run: `check_setup.py` labelled a missing `.env` as
+"… MISSING …" and the blocker rule treated any label containing `MISSING` as blocking, so the
+"Configuration check" step would have failed on every clean CI checkout (which has no `.env`
+by design, only environment variables). The script now excludes the documented warnings (a
+missing `.env`, a placeholder secret) explicitly; with environment variables set and no `.env`
+it prints "No blocking problems. 1 warning(s)." and exits 0.
+
+### 12.8 Security configuration
+
+| Area | What is in place |
+|---|---|
+| Passwords | Argon2id (`time_cost=3`, 64 MiB memory, parallelism 4) with per-hash salt; a dummy hash equalises timing for unknown accounts; rehash-on-login when parameters change |
+| Tokens | JWT HS256 with `iss` and `aud` checked on every request; 60-minute default lifetime; revoked-token table; inactive users refused |
+| Authorisation | A global role is a ceiling and project membership is the door, both enforced in the backend; out-of-scope ids answer 404, not 403, so ids cannot be enumerated |
+| Startup guards | Production refuses the placeholder `SECRET_KEY` or any key shorter than 32 characters; an unknown storage backend or `s3` without a bucket refuses to start |
+| CORS | Explicit origin list (`CORS_ORIGINS`), localhost:5173 in development |
+| Uploads | Three-layer validation (extension, declared type, content signature), 10 MB limit, SHA-256 provenance, filename never used as a path, key re-validated on every read/delete |
+| Frontend container | `nginxinc/nginx-unprivileged:1.27-alpine`, port 8080, security headers `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, proxies only `/api/`, 12 MB body cap, SPA fallback |
+| Backend container | Multi-stage wheel build, runtime as uid 10001, `/app/logs` and `/data/storage` owned by that user, healthcheck, migrations run before uvicorn in the image CMD |
+| Secret hygiene | `.env` and variants ignored, `*.pem`/`*.key` ignored, Terraform state and tfvars ignored, only `.env.example` committed; no credential in code, Terraform or CI |
+
+Audit results on this date, with the commands that produced them:
+
+| Check | Result |
+|---|---|
+| `python scripts/secret_scan.py` | "Secret scan clean: 241 tracked files checked, 76 skipped", exit 0 — run once the Phase F files were staged, so the scanner and the CI tfvars were themselves scanned |
+| `pip-audit -r backend/requirements.txt` | 1 advisory: **pillow 13.0.0, CVE-2026-137940**, no fixed version published |
+| `pip-audit … --ignore-vuln CVE-2026-137940` | "No known vulnerabilities found, 1 ignored", exit 0 |
+| `npm audit` / `npm audit --omit=dev` | 0 vulnerabilities in both |
+
+**Pillow CVE-2026-137940 reviewed, accepted, pinned as an exception.** The advisory is an
+integer overflow in Pillow's `ImageMath` divide/modulo operators: `INT32_MIN / -1` (or `% -1`)
+overflows and raises a hardware divide exception, reachable from a crafted mode-`I` TIFF
+passed to `ImageMath`. Pillow enters this project only as a dependency of reportlab, which uses
+it to embed images in PDFs. This application renders reports from text and tables
+(`Paragraph`, `Table`, `SimpleDocTemplate`) and never imports PIL, never calls `ImageMath` and
+never accepts an image for report rendering, so the vulnerable path is not reachable through
+the API. With no fixed release available, the advisory is ignored **by id, in one place, with
+this reasoning written next to it** in `.github/workflows/ci.yml`; any new advisory still
+fails the job. The exception should be removed as soon as a fixed Pillow ships.
+
+The scanner is deliberately high-signal rather than exhaustive: AWS key ids and secret
+assignments, PEM private-key blocks, JWTs, `scheme://user:password@host` URLs, long
+`password`/`secret`/`token`/`api_key` literals and GitHub tokens, scanned over files git
+tracks. Paths that are *supposed* to hold fake credentials (tests, docs/`*.md`,
+`.env.example`, workflows, requirements files) are skipped by an explicit list in the script,
+and a line can opt out only with `secret-scan: ignore` plus a reason. That trade-off means a
+real secret pasted into a Markdown file would not be flagged — the reason the list is visible
+code rather than a config nobody reads.
+
+Residual risks, stated rather than smoothed over: the SPA keeps its bearer token in
+`localStorage` (no refresh-token rotation; a CSP is not set on the nginx responses); the login
+endpoint has no rate limiter (Argon2 cost is the only throttle); HSTS is not sent by nginx
+because TLS terminates at the load balancer; there is no Dependabot configuration, so
+advisory detection depends on the CI audit jobs running; and branch protection on GitHub
+could not be inspected without authentication.
+
+### 12.9 Local development and deployment
+
+Prerequisites: Python 3.12, Node 22 and npm; Microsoft Edge for the PDF builder and the default
+Playwright channel (Playwright's own Chromium also works); Docker only for the container path;
+PostgreSQL only for the concurrency suites (a PostgreSQL 16 server, local or containerised).
+
+Backend, from the repository root in PowerShell:
+
+```powershell
+cd backend
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+Copy-Item ..\.env.example ..\.env          # edit it: generate a real SECRET_KEY
+.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_urlsafe(48))"
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+```
+
+`Settings` reads `<repo>/.env` first and `backend/.env` second, then real environment
+variables; relative `STORAGE_DIR` and `LOG_DIR` resolve against `backend/`, never the current
+directory. Swagger UI is at `http://127.0.0.1:8000/docs`, health at `/api/v1/health`.
+`AUTO_CREATE_TABLES=true` is a development convenience; production sets it false and lets
+`alembic upgrade head` own the schema (the container CMD already does).
+
+Frontend, in a second terminal:
+
+```powershell
+cd frontend
+npm ci
+npm run dev          # http://localhost:5173, proxies /api/v1 to VITE_PROXY_TARGET
+```
+
+Frontend environment: `VITE_API_BASE=/api/v1` and `VITE_PROXY_TARGET=http://127.0.0.1:8000`
+(see `frontend/.env.example`). Production build: `npm run build` (type check, then Vite);
+the nginx image serves `dist/` and proxies `/api/` to the `backend` service.
+
+Containers:
+
+```powershell
+# from the repository root, with SECRET_KEY set in .env (32+ characters, not the placeholder)
+docker compose build
+docker compose up -d --wait
+# API http://localhost:8000/api/v1/health, UI http://localhost:8080
+```
+
+Compose runs the backend with `ENVIRONMENT=production`, `DATABASE_URL=sqlite:////data/storage/
+transitionproof.db` and `STORAGE_DIR=/data/storage` on the named volume `tp-data`; the database
+lives under `/data/storage` because that directory is created by the image and owned by
+uid 10001 in volumes from earlier releases too. The frontend waits for the backend to be
+healthy. Docker is **not installed in this verification environment**, so the images were not
+rebuilt on 28 December 2026; the compose verification in §11.3 is the last executed evidence.
+
+Deployment path: build and push the two images to a registry, point `container_image` (or
+`create_ecr_repository`) at the backend image, and let the Terraform stack run it on ECS
+Fargate behind the ALB, with RDS PostgreSQL and the S3 bucket — after closing the two wiring
+gaps in §12.6. The GitHub Actions workflow builds both images but never pushes and never
+deploys.
+
+### 12.10 Environment variables
+
+| Variable | Default | Notes |
+|---|---|---|
+| `APP_NAME` | `TransitionProof` | Shown in OpenAPI and logs |
+| `ENVIRONMENT` | `development` | `production` activates the secret-key guard and disables nothing else implicitly |
+| `DEBUG` | `true` | |
+| `LOG_LEVEL` | `INFO` | Unknown values fall back to INFO |
+| `LOG_FORMAT` | `text` | `json` for CloudWatch/Loki; unknown falls back to text |
+| `LOG_DIR` | `./logs` | Relative to `backend/` |
+| `LOG_TO_FILE` | `true` | `false` = console only |
+| `LOG_MAX_BYTES` | `5242880` | Per-file rotation size |
+| `LOG_BACKUP_COUNT` | `5` | Rotated files kept |
+| `LOG_RETENTION_DAYS` | `14` | Pruned at startup; `0` disables |
+| `API_V1_PREFIX` | `/api/v1` | |
+| `CORS_ORIGINS` | `["http://localhost:5173","http://127.0.0.1:5173"]` | JSON list |
+| `DATABASE_URL` | `sqlite:///./transitionproof.db` | PostgreSQL: `postgresql+psycopg://user:pass@host:5432/db` |
+| `AUTO_CREATE_TABLES` | `true` | Must be `false` in production, where Alembic owns the schema |
+| `SQL_ECHO` | `false` | Logs every statement |
+| `SECRET_KEY` | dev placeholder | Production refuses the placeholder or anything shorter than 32 characters |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `60` | |
+| `STORAGE_BACKEND` | `local` | `local` or `s3`; anything else refuses to start |
+| `STORAGE_DIR` | `./storage` | Relative to `backend/` |
+| `MAX_UPLOAD_SIZE_MB` | `10` | Enforced before bytes are stored |
+| `S3_BUCKET` | empty | Required when `STORAGE_BACKEND=s3` |
+| `S3_PREFIX` | `evidence` | Key prefix |
+| `S3_REGION` | `ap-south-1` | |
+| `S3_ENDPOINT_URL` | empty | For MinIO/LocalStack; empty = real AWS |
+| `S3_ADDRESSING_STYLE` | `auto` | `path` for MinIO typically |
+| `S3_KMS_KEY_ID` | empty | Empty = bucket default encryption |
+
+Fixed (not exposed as settings): `JWT_ALGORITHM=HS256`, `JWT_ISSUER=transitionproof`,
+`JWT_AUDIENCE=transitionproof-api`. AWS credentials are never settings — boto3's own chain
+resolves them.
+
+Frontend (`frontend/.env`): `VITE_API_BASE` (default `/api/v1`), `VITE_PROXY_TARGET`
+(dev proxy target only). Test-only switches: `TP_TEST_POSTGRES_URL` (enables the 24 PostgreSQL
+tests), `PLAYWRIGHT_CHANNEL` (`msedge` default, `chromium` in CI).
+
+### 12.11 Testing and troubleshooting
+
+Commands executed on 28 December 2026 in this workspace:
+
+| Command | Result |
+|---|---|
+| `python -m pytest -q` (backend, `TP_TEST_POSTGRES_URL` set) | **444 passed, 0 failed, 0 skipped** in 170.36 s |
+| `python -m ruff check .` (backend) and `ruff check scripts` | All checks passed |
+| `python -m alembic upgrade head` / `alembic check` (fresh SQLite) | 10 revisions applied; "No new upgrade operations detected." |
+| `python check_setup.py` (env vars set, no `.env`) | "No blocking problems. 1 warning(s)." exit 0 |
+| `npm run test:coverage` (frontend) | **81 passed** in 7 files; statements **61.18 %**, branches **47.27 %**, functions **45.84 %**, lines **62.66 %** — above the 60/45/45/60 floors |
+| `npm run lint` and `npm run test:types` | clean (application and test TypeScript projects) |
+| `npm run build` | `index-Bbq4lNYB.js` 625.87 kB (gzip 175.64 kB), CSS 20.63 kB, built in 1.03 s; chunk-size warning over 500 kB |
+| `npx playwright test` | **12 passed** (8 journeys + 4 visual baselines) in 11.9 s on Windows + Edge |
+| `terraform fmt -check -recursive`, `validate`, plans | see §12.6 (45 / 55 / 47 to add; precondition refusal) |
+| `actionlint` 1.7.7 | exit 0 |
+| `python scripts/secret_scan.py` | clean, exit 0 |
+| `pip-audit -r backend/requirements.txt` | one advisory (Pillow), no fix; with the pinned ignore: 0 unignored, exit 0 |
+| `npm audit` / `npm audit --omit=dev` | 0 vulnerabilities |
+
+Backend tests per module (collected count; every one of them passed in the run above):
+
+```
+tests/test_api_v1.py                      5    tests/test_probes.py                     7
+tests/test_audit_coverage.py              7    tests/test_project_ownership.py         20
+tests/test_auth.py                       28    tests/test_project_status.py            15
+tests/test_db.py                         14    tests/test_projects_api.py              21
+tests/test_docs.py                        4    tests/test_rbac.py                      14
+tests/test_drift.py                      20    tests/test_readiness.py                 24
+tests/test_errors.py                      8    tests/test_reports.py                  12
+tests/test_evidence.py                   61    tests/test_risks.py                    27
+tests/test_intelligence_integration.py    5    tests/test_s3_storage.py               36
+tests/test_logging.py                    55    tests/test_users_admin.py               12
+tests/test_postgres_concurrency.py       13    tests/test_verifications.py            25
+tests/test_postgres_integration.py       11
+```
+
+The 1075 warnings in that run are deprecation notices from third-party libraries plus
+`InsecureKeyLengthWarning` from the deliberately short **test** signing key used inside
+`conftest.py`; the production guard rejects anything under 32 characters, and the CI secret is
+longer.
+
+What was **not** run here, and is not claimed: a Docker build (no Docker CLI on this machine),
+a GitHub Actions execution (no GitHub authentication), a `terraform apply` (never run by
+design), and any browser other than Edge on Windows.
+
+Troubleshooting the failures this project has actually produced:
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `test_postgres_*.py` shows as skipped | `TP_TEST_POSTGRES_URL` unset — by design | Set it to a PostgreSQL URL whose role may create databases |
+| `FATAL: role "tp_test" does not exist` | Role not created in the server you pointed at | Create the role and database, or point the URL at an existing superuser/maintenance database |
+| `Connection refused` on 55432 | The local PostgreSQL process stopped (for example when its parent shell was killed) | Start it again detached; check the listening port before running pytest |
+| `STORAGE_BACKEND=s3 requires S3_BUCKET to be set` | `s3` selected without a bucket | Set `S3_BUCKET`; `Settings` refuses to start otherwise |
+| `StorageNotInstalledError` on first upload | boto3 not installed | `pip install -r requirements-s3.txt` |
+| `STORAGE_BACKEND='s4' is not supported` | Typo in the backend name | Use `local` or `s3` |
+| Download answers 404 `storage_missing` after switching backends | Bytes live in the other backend; switching copies nothing | Copy the objects deliberately, or switch back |
+| `PermissionError: '/app/logs'` in a container | Log directory missing or not owned by uid 10001 | The shipped image creates it; a custom image must too |
+| `unable to open database file` in compose | SQLite file placed outside the image-owned directory | Keep it under `/data/storage` as compose does |
+| `SECRET_KEY is still the development placeholder` at startup | `ENVIRONMENT=production` with the placeholder | Generate a 48-byte random key and inject it as `SECRET_KEY` |
+| Visual Playwright tests are skipped | Baselines are Windows + Edge; the spec skips elsewhere | Run on Windows + Edge, or accept the skip on Linux |
+| Playwright: browser not found | No Edge on the machine | `npx playwright install chromium` and set `PLAYWRIGHT_CHANNEL=chromium` |
+| `check_setup.py` exits 1 with `.env file MISSING` | No `.env` in a clean checkout | Fixed in this pass: it is now a warning; environment variables are enough |
+| `scripts/build_guide_pdf.py` ruff PLW1510 | `subprocess.run` without an explicit `check=` | Fixed: `check=False` with the reason — success is decided by the PDF existing, and stderr is surfaced in the error |
+| Pillow CVE-2026-137940 fails the audit | No fixed release | Pinned, documented ignore in CI until a fix ships |
+
+### 12.12 Verification log and document status
+
+* This guide and `TRANSITIONPROOF_COMPLETE_PROJECT_GUIDE.pdf` were regenerated from
+  `docs/TRANSITIONPROOF-COMPLETE-GUIDE.md` with `scripts/build_guide_pdf.py` (Markdown → styled
+  HTML → headless Microsoft Edge → PDF) on 28 December 2026; the PDF text was extracted again
+  and compared with the Markdown.
+* Fixes made during this pass: `scripts/build_guide_pdf.py` (PLW1510, explicit `check=False`);
+  `backend/check_setup.py` (missing `.env` no longer blocks a clean checkout); this section.
+* Phases on this date: A (PostgreSQL concurrency tests), B (S3 backend), D (structured
+  logging) were already committed; C was completed (coverage gate, route smoke tests, axe
+  sweep, Playwright journeys and baselines); E was completed (optional edge/ECR/alerts/DNS
+  modules); F (the workflow rewrite, secret scanner and CI tfvars) is commit `472e164`; G
+  (this section, the regenerated PDF and the two script fixes) is the commit that adds this
+  text; H is the regression and release review reported in §12.11 and §12.6.
+* Not committed, not claimed: a push to GitHub, a Docker build, a workflow run, a
+  `terraform apply`.
+
+**Kannada.** ಇದು 28 ಡಿಸೆಂಬರ್ 2026 ರ ನಿಜವಾದ ಸ್ಥಿತಿ. Backend 444 test, frontend 81 test, E2E 12
+test — ಎಲ್ಲವೂ pass. S3 storage, structured logging, PostgreSQL concurrency test, ಆರು CI jobs,
+ಮತ್ತು ಐಚ್ಛಿಕ Terraform features ಸೇರಿವೆ. Terraform ಇನ್ನೂ apply ಮಾಡಿಲ್ಲ ಮತ್ತು ಅದಕ್ಕೆ ಎರಡು
+wiring gaps ಇವೆ (§12.6). Docker ಈ ಯಂತ್ರದಲ್ಲಿ ಇಲ್ಲ, GitHub push ಇನ್ನೂ ಆಗಿಲ್ಲ. ಈ ದಾಖಲೆ ಮತ್ತು PDF
+ಇದೇ Markdown ನಿಂದ ಮಾಡಲಾಗಿದೆ.

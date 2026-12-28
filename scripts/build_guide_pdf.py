@@ -108,7 +108,13 @@ def main() -> int:
             f"--print-to-pdf={pdf_path}",
             html_path.as_uri(),
         ]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+        # check=False is deliberate: Edge exits non-zero for harmless reasons on some
+        # machines (GPU and DevTools warnings) even when the PDF is written, so the one
+        # thing that decides success is the file itself. When it is missing, stderr is
+        # surfaced verbatim in the error below instead of being swallowed by a traceback.
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=300, check=False
+        )
         if not pdf_path.exists():
             raise SystemExit(f"Edge did not produce a PDF.\n{result.stderr[-1500:]}")
 
