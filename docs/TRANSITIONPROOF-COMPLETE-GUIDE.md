@@ -7,8 +7,10 @@ Audit date: 2026-11-28 · Commit audited: `2677c0d`
 
 > **Current state (28 December 2026).** §12 records the release state through Phase H: 444 backend
 > tests, 81 frontend unit tests, 12 Playwright tests, Terraform and CI validation, the security
-> audit and the remaining blockers. Sections 1–9 are the historical Phase 1–6 audit and §10–§11
-> the December updates; where they disagree with §12, §12 is the measured record.
+> audit and the remaining blockers. §13 adds the first GitHub Actions run (six jobs, all green),
+> Docker verification status, deployment prerequisites, the rollback procedure and known
+> limitations. Sections 1–9 are the historical Phase 1–6 audit and §10–§11 the December updates;
+> where they disagree with §12 or §13, the later section is the measured record.
 
 > Every fact in this guide was read from the repository or produced by a command that was
 > actually executed. Where something does not exist, it says so. There is no invented code,
@@ -3220,3 +3222,352 @@ test — ಎಲ್ಲವೂ pass. S3 storage, structured logging, PostgreSQL con
 ಮತ್ತು ಐಚ್ಛಿಕ Terraform features ಸೇರಿವೆ. Terraform ಇನ್ನೂ apply ಮಾಡಿಲ್ಲ; ECS secrets wiring
 ಸರಿಪಡಿಸಲಾಗಿದೆ (§12.6). Docker ಈ ಯಂತ್ರದಲ್ಲಿ ಇಲ್ಲ, GitHub push ಇನ್ನೂ ಆಗಿಲ್ಲ. ಈ ದಾಖಲೆ ಮತ್ತು PDF
 ಇದೇ Markdown ನಿಂದ ಮಾಡಲಾಗಿದೆ.
+
+---
+
+## 13. Phase H — CI results, deployment prerequisites and rollback (28 December 2026)
+
+§12 recorded the code, the local tests and the plan-only Terraform review. This section adds
+what happened when the nine commits were pushed: the six-job workflow ran on GitHub for the
+first time, and it passed. Everything in §13.2 and §13.3 about GitHub is read from the
+GitHub API for that run (run number 8, id `52267827795`); nothing here is projected.
+
+### 13.1 Repository state at review time
+
+| Check | Result |
+|---|---|
+| Branch | `main`, tracking `origin/main` |
+| Local HEAD | `9fb98c24ac00757ad7be0f8f057bb8964d91d41e` |
+| `origin/main` after `git fetch origin` | the same commit |
+| Working tree | clean; no untracked, staged or unstaged changes |
+| History | preserved; the push was a fast-forward, no `--force` or `--force-with-lease` |
+
+### 13.2 GitHub Actions — the first real run
+
+Run: [#8 · CI · 52267827795](https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52267827795),
+triggered by the push of `9fb98c2` to `main`, 28 December 2026 09:37:59 UTC → 09:41:13 UTC
+(3 min 14 s). **Conclusion: success.** Workflow `CI`, run number 8.
+
+| Job | Conclusion | Duration (UTC) | Evidence |
+|---|---|---|---|
+| Security (dependency audit and secret scan) | success | 35 s (09:38:13 → 09:38:48) | [job 161637095144](https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52267827795/job/161637095144) |
+| Backend (lint, migrate, test) | success | 1 m 47 s (09:38:14 → 09:40:01) | [job 161637095283](https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52267827795/job/161637095283) |
+| Terraform (fmt, validate, plan) | success | 17 s (09:38:07 → 09:38:24) | [job 161637095440](https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52267827795/job/161637095440) |
+| Frontend (types, tests with coverage, build) | success | 22 s (09:38:06 → 09:38:28) | [job 161637095542](https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52267827795/job/161637095542) |
+| End-to-end (Playwright journeys) | success | 37 s (09:38:06 → 09:38:43) | [job 161637095664](https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52267827795/job/161637095664) |
+| Docker images build | success | 1 m 05 s (09:40:08 → 09:41:13) | [job 161638175449](https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52267827795/job/161638175449) |
+
+Artifacts attached to the run: `backend-test-results` (8.5 kB JUnit XML),
+`frontend-coverage` (175 kB), `frontend-dist` (179 kB), and the two buildx build-record
+artifacts `Divakar-v-cse~TransitionProof~BW6VMB.dockerbuild` /
+`~U7PH2Q.dockerbuild`. Job logs are not downloadable without repository admin rights, so
+per-test counts in CI are confirmed by job conclusion and artifact presence, not by log
+text; the local counts remain 444 backend, 81 frontend unit, 12 Playwright.
+
+What was reviewed in `.github/workflows/ci.yml`:
+
+* **Triggers** — `push` to `main`, `pull_request` to `main`, `workflow_dispatch`. A pull
+  request runs the same six jobs without any write permission.
+* **Permissions** — workflow-level `permissions: contents: read` only. No job asks for more.
+  No repository secret, AWS credential or registry login is used by any job.
+* **Concurrency** — group `ci-${{ github.ref }}`, `cancel-in-progress: true`: a new push
+  supersedes a still-running run on the same ref.
+* **Dependencies** — only `docker` declares `needs: [backend, frontend]`; the other five are
+  independent and ran in parallel (five jobs started within 09:38:06–09:38:14). Docker waits
+  for the two jobs whose outputs it would ship, and still builds with `push: false`.
+* **Caching** — `actions/setup-python@v5` with `cache: pip` keyed on
+  `backend/requirements-dev.txt`; `actions/setup-node@v4` with `cache: npm` keyed on
+  `frontend/package-lock.json` in the frontend, e2e and security jobs. The Docker job uses
+  no explicit buildx cache: both images were built from scratch in 65 s total.
+* **PostgreSQL** — the backend job starts a `postgres:16-alpine` service container with
+  `pg_isready` health checks every 5 s (10 retries) and sets
+  `TP_TEST_POSTGRES_URL=postgresql+psycopg://postgres:postgres@127.0.0.1:5432/postgres`, so the
+  24 PostgreSQL tests (13 concurrency + 11 integration) really execute on every push rather
+  than skipping.
+* **Artifacts** — JUnit XML from pytest, coverage and the production bundle from the
+  frontend; the Playwright report path is described below.
+* **Overlap** — backend and frontend jobs run on separate runners; the 1 m 47 s backend job
+  is the critical path. The Docker job is the only one that starts late, by design.
+
+Two findings from the run, both real:
+
+1. **Playwright artifact annotation (warning, now fixed).** The e2e job's
+   `Upload Playwright report` step reported "No files were found with the provided path:
+   frontend/test-results frontend/playwright-report. No artifacts will be uploaded." The
+   cause: `frontend/playwright.config.ts` configured only the `list` reporter, so a passing
+   run wrote neither directory (screenshots and traces are kept only on failure). The config
+   now also uses Playwright's `html` reporter with `open: "never"` and output folder
+   `playwright-report` (already in `.gitignore`), and a local re-run produced
+   `playwright-report/index.html` while still passing 12/12. The next run of the workflow
+   will attach that report; the annotation is expected to disappear. This run's e2e job is
+   still a success; only the artifact was missing.
+2. **Node 20 deprecation notices (informational).** `actions/checkout@v4`,
+   `actions/setup-node@v4`, `actions/setup-python@v5`, `actions/upload-artifact@v4` and
+   `hashicorp/setup-terraform@v3` target Node 20 and GitHub currently forces them onto
+   Node 24. They ran successfully. Bumping the action majors is a separate, deliberate
+   change (each needs its changelog read), not something to fold into this phase.
+
+History, for honesty: seven earlier runs on this repository (29 November and 1 December 2026)
+belong to the previous two-job workflow and show `failure` — the backend job failed at the
+`Lint` step in those snapshots. They are not runs of this workflow. Run #8 is the first
+execution of the six-job pipeline and the first green CI run on `main`.
+
+### 13.3 Docker verification
+
+**On GitHub's runner it is proven; on this machine it is not.** The `Docker images build` job
+succeeded on `ubuntu-latest` (buildx, `docker/build-push-action@v6`, `push: false`) and built
+both images; the evidence is the job result above plus the two buildx build-record artifacts.
+That is CI evidence, not a local build.
+
+On the development machine Docker is not installed (`docker` is not on `PATH`; no Docker
+Desktop or `C:\Program Files\Docker`), so no image was built or run here in Phase H and no
+local Docker claim is made. The last local compose evidence is §11.3 (29 November 2026).
+
+What the Dockerfiles contain, read on this date:
+
+* `backend/Dockerfile` — two stages on `python:3.12-slim`: a builder that installs
+  `build-essential` and wheels `requirements.txt` **and `requirements-s3.txt`** into
+  `/wheels`, and a runtime that installs from those wheels with `--no-index`. It creates user/group `app` (uid/gid 10001),
+  creates `/app/logs` and `/data/storage` owned by that user, declares `VOLUME ["/data"]`,
+  runs as `USER app`, exposes 8000, has a `HEALTHCHECK` against `/api/v1/health`, and its
+  `CMD` is `python -m alembic upgrade head && exec python -m uvicorn app.main:app --host
+  0.0.0.0 --port 8000`. boto3 is in the image because the Terraform task runs
+  `STORAGE_BACKEND=s3` (finding and fix below).
+* `frontend/Dockerfile` — `node:22-alpine` builder runs `npm ci` against the committed lockfile
+  and `npm run build`; runtime is `nginxinc/nginx-unprivileged:1.27-alpine` with
+  `frontend/nginx.conf`, static files on 8080 and a `HEALTHCHECK` using `wget`.
+* `docker-compose.yml` — `backend` (build `./backend`, `tp-data` volume, healthcheck) and
+  `frontend` (build `./frontend`, published port, depends on backend being healthy).
+
+**Third finding, fixed in this phase: the image did not contain boto3.** Reading the
+Dockerfile against the Terraform task definition showed a mismatch: ECS starts the container
+with `STORAGE_BACKEND=s3`, but `backend/Dockerfile` installed only `requirements.txt`, and
+boto3 lives in `requirements-s3.txt`. The task would have started, imported the storage
+factory and exited with "STORAGE_BACKEND=s3 needs boto3. Install the optional extra: pip
+install -r requirements-s3.txt" — after a successful apply. The failure path was reproduced
+locally by blocking the boto3 import in a fresh interpreter and calling `get_storage()`:
+`StorageNotInstalledError` with exactly that message. The Dockerfile now wheels and installs
+`requirements.txt` **and** `requirements-s3.txt` in both stages (a few MB more in the image;
+nothing else changes). The wheel resolution for the combined pair was checked locally with
+`pip wheel -r requirements.txt -r requirements-s3.txt` (44 wheels, including boto3 1.45.8,
+botocore 1.45.8, reportlab 4.5.1, psycopg-binary 3.3.11); the rebuilt image itself is
+verified by the next run of the `Docker images build` job, because Docker is not installed
+here.
+
+Exact commands to run where Docker is available (from the repository root):
+
+```powershell
+docker version
+docker compose build
+docker compose up --detach --wait
+docker compose ps
+curl.exe -fsS http://localhost:8080/            # frontend through nginx
+curl.exe -fsS http://localhost:8080/api/v1/health
+docker compose logs backend --tail 50
+docker compose down                               # keep the named volume
+docker compose down --volumes                     # remove the demo database too
+```
+
+A green `docker build` is not a substitute for `docker compose up --wait` reporting both
+containers healthy; both remain to be observed on a Docker-capable machine.
+
+### 13.4 Security and dependency review (Phase H)
+
+| Check | Result on this date |
+|---|---|
+| `pip-audit -r backend/requirements.txt` | 1 advisory: pillow 13.0.0 **CVE-2026-137940**, no fix; with `--ignore-vuln CVE-2026-137940`: "No known vulnerabilities found, 1 ignored" |
+| `pip-audit -r backend/requirements-dev.txt` | only the same pillow advisory since pytest was raised to `>=9.0.3` (PYSEC-2026-1845) |
+| `npm audit` / `npm audit --omit=dev --audit-level=high` | 0 vulnerabilities both; the CI job audits production dependencies only |
+| `python scripts/secret_scan.py` | clean, 242 tracked files, 76 skipped, exit 0 |
+| Lockfiles | `frontend/package-lock.json` lockfileVersion 3, committed, `npm ci` used in three CI jobs and the frontend image; `backend/requirements*.txt` pinned with upper bounds |
+| Committed credentials | none: no `.env`, AWS key, GitHub token or private key in tracked files or history; test fixtures use obvious placeholders |
+| CI dependency in the workflow | `pip-audit` is installed unpinned in the security job (latest at run time); pinning it is a reasonable follow-up, not a vulnerability |
+
+* **Pillow exception** — still one pinned ignore in the workflow
+  (`--ignore-vuln CVE-2026-137940`) with the reachability reasoning in a comment above it:
+  the advisory needs `ImageMath` division/modulo on a crafted mode-`I` TIFF; the API renders
+  report-lab text and tables and never imports PIL. Any new advisory fails the job.
+* **ECS Secrets Manager** — fixed in `94a8ff8`: `<name>-app` secret (CMK-encrypted) with
+  `DATABASE_URL` and `SECRET_KEY`, injected through the container `secrets` block using
+  `:DATABASE_URL::` / `:SECRET_KEY::`. The execution role reads only that secret ARN
+  (`secretsmanager:GetSecretValue`) and decrypts only the project key (`kms:Decrypt`); the
+  task role keeps S3 and KMS permissions and nothing in Secrets Manager.
+* **IAM least privilege** — task role: Get/Put/Delete/List on the evidence bucket and its
+  objects, Decrypt/GenerateDataKey on the project key. Execution role: AWS-managed ECS
+  policy (image pull, logs) plus the one inline secrets policy. Nothing grants `*` on `*`.
+* **Database** — RDS not publicly accessible, storage encrypted with the CMK, dedicated
+  security group reachable only from the task group, URL carries `sslmode=require` (§13.10
+  notes it does not pin the RDS CA).
+
+### 13.5 Terraform review (Phase H)
+
+Re-validated on this date with Terraform 1.9.8: `fmt -check -recursive` exit 0, `validate`
+"Success!", offline plans **49** (default), **59** (all optional features: certificate +
+Route 53 zone, ECR, SNS topic with email), **51** (supplied certificate + existing zone),
+and `domain_name` alone still refused by the precondition. `terraform show -json` on the
+default plan: 49 resource changes, task definition references `var.app_secret_arn` twice,
+execution-secrets inline policy present, no `DATABASE_SECRET_ARN` anywhere.
+
+* **Optional modules** — `ecr` (repository, immutable tags, scan on push, lifecycle policy),
+  `edge` (ACM certificate, Route 53 validation record, optional hosted zone), `dns` (alias
+  record to the ALB), `alerts` (SNS topic, optional email subscription), `monitoring` (log
+  group, three alarms). Each is driven by variables that default to off; the plans above
+  prove both the off and on paths parse and plan.
+* **Remote state** — `terraform/backend.tf.example` is an S3 backend with a DynamoDB state
+  lock table; it is an example (not active), so the default `init` stays local and CI stays
+  credential-free. Copy, rename and fill it before a real apply.
+* **Networking / connectivity** — Fargate tasks in private subnets, no public IP; ALB in
+  public subnets; task group accepts only from the ALB group; RDS accepts only from the task
+  group; one NAT gateway for egress (image pull is via the ECR/registry path, CloudWatch
+  logs via the log group).
+* **Health checks** — target group checks `/api/v1/health` (HTTP 200, 30 s interval), the
+  container's own Docker `HEALTHCHECK` hits the same path, the ECS service has the
+  deployment circuit breaker on with rollback.
+* **Secret injection** — reviewed in §12.6 and re-checked in the plan JSON here; the only
+  thing a plan cannot show is the resolved `container_definitions`, because the secret ARN
+  is created in the same run. First apply remains the runtime proof. **Nothing was applied.**
+
+### 13.6 Deployment prerequisites (first staging deployment)
+
+| Item | Requirement |
+|---|---|
+| Tools | Terraform 1.9.8, AWS CLI v2, Docker (only to build/push the backend image), Git |
+| AWS identity | an account and a principal allowed to create VPC, EC2 (NAT), ELB, ECS, ECR, RDS, Secrets Manager, KMS, S3, IAM roles/policies, CloudWatch logs/alarms, SNS, ACM and Route 53 (if used). AdministratorAccess is the blunt way; a scoped deployment role is better |
+| Remote state | an S3 bucket (versioned, encrypted) and a DynamoDB table for the lock; edit `terraform/backend.tf` from the example, then `terraform init -migrate-state` |
+| Region | `aws_region`, default `ap-south-1` |
+| Variables file | a local `staging.tfvars` (never committed): `environment = "staging"`, `allowed_ingress_cidrs = ["<your office/VPN CIDR>"]` (required, `0.0.0.0/0` is rejected), optional `domain_name` + certificate/zone, optional `create_ecr_repository`, `create_alarm_topic`, `alarm_email` |
+| Backend image | the task definition defaults to `ghcr.io/divakar-v-cse/transitionproof-backend:latest`. Fargate must be able to pull it: either make that GHCR package public, or set `create_ecr_repository = true` and push the image to the created repository, or pass `container_image` with an image the task can pull |
+| Offline switch | `offline_plan` must stay `false` for a real plan/apply (it only exists for CI and reviewers) |
+| Cost | NAT gateway, ALB, two Fargate tasks (512 CPU / 1024 MB), RDS `db.t4g.micro` with 20→100 GB gp3, CloudWatch logs/alarms, KMS, Secrets Manager; these bill from the moment they exist |
+
+### 13.7 Required GitHub secrets and variables
+
+**Today: none.** The six CI jobs need no repository secret or variable — all run read-only
+with `GITHUB_TOKEN` (workflow permission `contents: read`), placeholder AWS credentials
+that the provider never sends anywhere (`offline_plan = true`), and an ephemeral
+`postgres`/`postgres` password that belongs to the throwaway service container.
+
+If a deployment workflow is added later (not part of this repository), this is the minimal
+set to create then, in the `staging` GitHub Environment with a required reviewer:
+
+| Kind | Name | Purpose |
+|---|---|---|
+| Variable | `AWS_REGION` | `ap-south-1` |
+| Variable | `TF_STATE_BUCKET`, `TF_LOCK_TABLE` | remote state backend |
+| Secret (or OIDC role) | `AWS_DEPLOY_ROLE_ARN` | role assumed via GitHub OIDC (`id-token: write`), preferred over long-lived keys |
+| Secret (only if not OIDC) | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | scoped deployment user |
+| Provider config | `AWS_ACCOUNT_ID`, `ALLOWED_INGRESS_CIDRS` | plan inputs |
+
+No such workflow, secret or variable exists now; nothing in CI requires a user to add one.
+
+### 13.8 AWS deployment instructions (run by a human, after approving cost)
+
+These are the exact steps to follow when a first staging deployment is approved. They were
+not executed in this phase and must not be run by automation without that approval.
+
+```powershell
+cd terraform
+
+# 1. Remote state (once): create bucket + lock table, then enable the backend
+aws s3api create-bucket --bucket <state-bucket> --region ap-south-1 \
+  --create-bucket-configuration LocationConstraint=ap-south-1
+aws s3api put-bucket-versioning --bucket <state-bucket> --versioning-configuration Status=Enabled
+aws dynamodb create-table --table-name <lock-table> \
+  --attribute-definitions AttributeName=LockID,AttributeType=S \
+  --key-schema AttributeName=LockID,KeyType=HASH --billing-mode PAY_PER_REQUEST
+Copy-Item backend.tf.example backend.tf   # fill bucket, key, region, dynamodb_table
+terraform init -migrate-state
+
+# 2. Plan (credentials are real here; offline_plan stays false)
+terraform plan -var-file=staging.tfvars -out=staging.tfplan
+terraform show -json staging.tfplan | Out-File plan.json   # review: expect ~49-59 adds
+
+# 3. Build and publish the backend image (only if not using public GHCR)
+aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin <account>.dkr.ecr.ap-south-1.amazonaws.com
+docker build -t <ecr-repo-url>:staging .\backend
+docker push <ecr-repo-url>:staging
+# then set container_image = "<ecr-repo-url>:staging" in staging.tfvars
+
+# 4. Apply (only after reading the plan in step 2)
+terraform apply staging.tfplan
+
+# 5. Smoke test
+terraform output app_url          # http://<alb-dns> or https://<domain_name>
+curl.exe -fsS "<app_url>/api/v1/health"
+aws logs tail <log-group> --follow
+```
+
+Post-apply checks: the ECS service reaches `desiredCount` of 2 steady tasks; the target group
+shows two healthy targets; the task logs show the JSON startup line and `alembic upgrade
+head` applied the 10 revisions; `GET /api/v1/health` returns 200 through the ALB (or through
+the domain when `domain_name` was set, after the ACM certificate is issued); then register a
+user, create a project, upload an evidence file, run a verification and download a PDF
+report — the same journey the Playwright suite covers against a local build.
+
+If anything fails at step 4, the ECS deployment circuit breaker rolls the service back to
+the previous task definition; the rest is §13.9.
+
+### 13.9 Rollback procedure
+
+1. **Application (fastest, no Terraform)** — the ECS service has `deployment_circuit_breaker
+   { enable = true, rollback = true }`, so a failed deployment reverts by itself. A manual
+   rollback to the previous task definition:
+   ```powershell
+   aws ecs list-task-definitions --family-prefix transitionproof-staging-app --sort DESC --max-items 5
+   aws ecs update-service --cluster transitionproof-staging-cluster \
+     --service transitionproof-staging-service \
+     --task-definition transitionproof-staging-app:<previous-revision>
+   aws ecs wait services-stable --cluster transitionproof-staging-cluster \
+     --services transitionproof-staging-service
+   ```
+2. **Infrastructure** — never edit state by hand. Revert the offending commit (or the
+   variable change), run `terraform plan -var-file=staging.tfvars`, read it, then
+   `terraform apply`. To remove an optional feature (ECR, alarms, edge/DNS), set its flag
+   back to `false` and apply the plan that destroys only those resources.
+3. **Database schema** — the container runs `alembic upgrade head` at start. A schema
+   rollback is `python -m alembic downgrade -1` from a task shell, one revision at a time,
+   after checking the migration's `downgrade()`; prefer a forward fix.
+4. **Data** — RDS has deletion protection on, 7-day automated backups and a final snapshot
+   on delete; restore by point-in-time to a new instance (`aws rds restore-db-instance-to-point-in-time`)
+   and repoint `DATABASE_URL` (secret version) if needed. Do not delete the instance as a
+   rollback step.
+5. **Evidence objects** — the bucket is versioned; a deleted or overwritten object can be
+   restored from its previous version. Never disable versioning to "clean up".
+6. **Secrets** — the app secret keeps versions; reverting `AWSCURRENT` with
+   `aws secretsmanager update-secret-version-stage` restores the old `DATABASE_URL` or
+   `SECRET_KEY` (note: rotating `SECRET_KEY` invalidates all issued JWTs).
+
+### 13.10 Known limitations and security exceptions
+
+* **Terraform has never been applied.** Everything in §12.6 and §13.5 is fmt/validate/plan
+  evidence plus one URL round-trip test. First apply is still the only proof that ECS
+  resolves `DATABASE_URL` and `SECRET_KEY`, that the task reaches RDS with `sslmode=require`,
+  and that the execution role's KMS grant is sufficient.
+* **Docker was not run on the development machine in Phase H** (not installed). CI built both
+  images on `ubuntu-latest`; `docker compose up --wait` was last observed on 29 November 2026.
+* **Pillow CVE-2026-137940** — no fixed release; documented ignore in CI, unreachable code
+  path from the API (§12.8). Revisit when pillow ships a fix.
+* **Screenshot baselines are Windows + Edge only.** CI runs the eight journeys on Linux;
+  the four visual tests skip there (documented in `visual.spec.ts`). Cross-platform
+  baselines are future work.
+* **No login rate limiting, JWT stored in `localStorage`, no CSP/HSTS header at the app
+  layer** (nginx sends nosniff/frame-deny/referrer-policy only) — listed in §12.8 as
+  residual risks for a public deployment.
+* **Single NAT gateway, RDS Multi-AZ off, `db.t4g.micro`, two tasks with no autoscaling** —
+  deliberate cost choices for a portfolio/staging stack; not a high-availability design.
+* **AWS credentials for a future deployment pipeline** are not configured (none needed by
+  CI). Prefer GitHub OIDC over long-lived keys when that pipeline is added.
+* **Node 20 action deprecation warnings** in the workflow (informational, §13.2).
+* **CI logs are private to repository admins**; job conclusions and artifacts are the
+  public evidence used here.
+
+### 13.11 Changes made in Phase H
+
+* `frontend/playwright.config.ts` — added the Playwright HTML reporter (`open: "never"`,
+  output `playwright-report`), so the e2e artifact exists on green runs; verified locally:
+  12 passed, `playwright-report/index.html` written.
+* `backend/Dockerfile` — install `requirements-s3.txt` alongside `requirements.txt`, because
+  the ECS task runs `STORAGE_BACKEND=s3` and needs boto3 (§13.3, third finding).
+* This section (§13) and the regenerated PDF. No workflow logic was changed: the six jobs
+  already passed as committed in `472e164`. Nothing was applied, pushed with force, or
+  deployed.

@@ -343,7 +343,9 @@ report.
 > **Later release state (28 December 2026):** 444 backend tests passing with PostgreSQL, 81
 > frontend unit tests, 12 Playwright tests, Terraform plan of 49 resources with `DATABASE_URL`
 > and `SECRET_KEY` injected into ECS from Secrets Manager. Recorded and dated in
-> `docs/TRANSITIONPROOF-COMPLETE-GUIDE.md` §12; the table above is the 29 November snapshot.
+> `docs/TRANSITIONPROOF-COMPLETE-GUIDE.md` §12, and the first six-job GitHub Actions run
+> (all jobs green) plus deployment prerequisites and rollback are in §13; the table above is
+> the 29 November snapshot.
 
 Guides: `docs/PHASE-1-GUIDE.md` … `docs/PHASE-15-GUIDE.md`, plus
 `docs/TRANSITIONPROOF-COMPLETE-GUIDE.md` and `TRANSITIONPROOF_COMPLETE_PROJECT_DOCUMENTATION.pdf`.

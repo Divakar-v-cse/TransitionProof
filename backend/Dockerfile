@@ -7,16 +7,22 @@ WORKDIR /build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends -o Acquire::Retries=5 build-essential \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements.txt ./
-RUN python -m pip wheel --retries 5 --timeout 120 --wheel-dir /wheels -r requirements.txt
+# requirements-s3.txt is installed as well, not as an optional extra: the Terraform task
+# definition runs with STORAGE_BACKEND=s3, and the S3 backend imports boto3 at startup. An
+# image built from requirements.txt alone would start, then exit on ECS with
+# "STORAGE_BACKEND=s3 needs boto3. Install the optional extra: pip install -r
+# requirements-s3.txt". The local compose stack keeps the default backend and simply does not
+# use these libraries.
+COPY requirements.txt requirements-s3.txt ./
+RUN python -m pip wheel --retries 5 --timeout 120 --wheel-dir /wheels -r requirements.txt -r requirements-s3.txt
 
 FROM python:3.12-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 RUN groupadd --gid 10001 app && useradd --uid 10001 --gid app --create-home app
 WORKDIR /app
 COPY --from=builder /wheels /wheels
-COPY requirements.txt ./
-RUN python -m pip install --no-index --find-links=/wheels -r requirements.txt && rm -rf /wheels
+COPY requirements.txt requirements-s3.txt ./
+RUN python -m pip install --no-index --find-links=/wheels -r requirements.txt -r requirements-s3.txt && rm -rf /wheels
 COPY --chown=app:app app ./app
 COPY --chown=app:app migrations ./migrations
 COPY --chown=app:app alembic.ini ./

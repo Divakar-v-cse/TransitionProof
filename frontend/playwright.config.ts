@@ -37,7 +37,11 @@ export default defineConfig({
   retries: 0,
   timeout: 30_000,
   expect: { timeout: 7_000 },
-  reporter: [["list"]],
+  // The list reporter for the log; the HTML report is always written to playwright-report/
+  // (gitignored) so the CI artifact upload has a report to attach on green runs too - with
+  // only "list", a passing run produced no files and upload-artifact warned that the path
+  // was empty. open: "never" keeps a headless run from trying to launch a browser UI.
+  reporter: [["list"], ["html", { open: "never", outputFolder: "playwright-report" }]],
   // One baseline per test name. Snapshots live next to the tests so a visual change is
   // visible in the diff of the pull request that caused it.
   snapshotPathTemplate: "{testDir}/__screenshots__/{arg}{ext}",
