@@ -1,0 +1,16 @@
+# blackbox_exporter modules for the TransitionProof monitoring lab.
+# http_2xx: GET the target and treat only a 2xx answer as success.
+modules:
+  http_2xx:
+    prober: http
+    timeout: 5s
+    http:
+      method: GET
+      preferred_ip_protocol: ip4
+      valid_http_versions: ["HTTP/1.1", "HTTP/2.0"]
+      # Empty list keeps the default: 2xx only.
+      valid_status_codes: []
+      follow_redirects: false
+  tcp_connect:
+    prober: tcp
+    timeout: 5s

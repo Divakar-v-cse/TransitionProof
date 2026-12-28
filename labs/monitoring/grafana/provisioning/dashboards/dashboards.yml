@@ -1,0 +1,14 @@
+# Grafana provisioning: load every dashboard JSON found in /var/lib/grafana/dashboards.
+apiVersion: 1
+
+providers:
+  - name: transitionproof
+    orgId: 1
+    folder: TransitionProof
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

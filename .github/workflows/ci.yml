@@ -8,12 +8,15 @@
 #   security    pip-audit and npm audit - a dependency with a known advisory fails CI
 #   terraform   fmt, validate and an offline plan: a change that cannot plan never merges
 #   docker      both images build (no push)
+#   labs        Infrastructure Operations labs: bash -n and shellcheck on the Linux scripts,
+#               and pytest over instruments, alert rules, incident tickets and the real
+#               backup/restore drill
 #
-# The six jobs above are read-only (permissions: contents: read) and run on every push and
+# The seven jobs above are read-only (permissions: contents: read) and run on every push and
 # pull request. They deploy nothing, push no image and need no AWS credential: the plan uses
 # `offline_plan = true` and placeholder environment variables that the provider never sends.
 #
-# A seventh, optional job - `publish` - builds the same two images and pushes them to GitHub
+# A further, optional job - `publish` - builds the same two images and pushes them to GitHub
 # Container Registry. It is skipped on ordinary pushes and pull requests and runs only when
 # (a) the workflow is started by hand with `publish_images = true`, or (b) a tag matching
 # v* is pushed. It alone requests `packages: write` and it is the only job that logs in to a
@@ -201,6 +204,26 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
       - name: Secret scan
         run: python scripts/secret_scan.py
+
+  labs:
+    name: Infrastructure labs (shell syntax, shellcheck, lab tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install lab test tools
+        run: python -m pip install pytest pyyaml shellcheck-py
+      - name: Shell syntax check
+        run: |
+          for file in labs/linux-ops/*.sh; do
+            bash -n "$file"
+          done
+      - name: ShellCheck (warnings and errors fail the job)
+        run: shellcheck --severity=warning labs/linux-ops/*.sh
+      - name: Lab tests (monitoring config, incidents, networking, backup/restore drill)
+        run: python -m pytest labs/tests -q
 
   terraform:
     name: Terraform (fmt, validate, plan)

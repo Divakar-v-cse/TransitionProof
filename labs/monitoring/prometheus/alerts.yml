@@ -1,0 +1,117 @@
+# Sample alert rules for the TransitionProof monitoring lab.
+#
+# Every rule carries `severity`, `service` and a `runbook` annotation that points at the
+# response steps in labs/monitoring/README.md. Prometheus evaluates these; it does NOT
+# send notifications by itself (that needs Alertmanager, which this lab intentionally
+# leaves out). The alert state is visible at http://localhost:9090/alerts.
+groups:
+  - name: transitionproof-availability
+    rules:
+      - alert: TransitionProofApiDown
+        expr: probe_success{job="blackbox-http"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: transitionproof-api
+        annotations:
+          summary: "TransitionProof API health check failing ({{ $labels.instance }})"
+          description: >-
+            blackbox_exporter has not received a 2xx response from the API health endpoint
+            for one minute. Users cannot sign in or load data.
+          runbook: "labs/monitoring/README.md#runbook-transitionproof-api-down"
+
+      - alert: TransitionProofApiSlow
+        expr: probe_duration_seconds{job="blackbox-http"} > 2
+        for: 2m
+        labels:
+          severity: warning
+          service: transitionproof-api
+        annotations:
+          summary: "TransitionProof API slower than 2 s ({{ $labels.instance }})"
+          description: >-
+            The health endpoint answers, but takes longer than 2 seconds. Check database
+            latency, the backup job and host CPU before users notice.
+          runbook: "labs/monitoring/README.md#runbook-slow-api"
+
+      - alert: NodeExporterDown
+        expr: up{job="node-exporter"} == 0
+        for: 2m
+        labels:
+          severity: warning
+          service: host-metrics
+        annotations:
+          summary: "node_exporter is not answering on {{ $labels.instance }}"
+          description: >-
+            Host metrics are blind until the exporter is back. The host may still be fine -
+            check the container first, then the host.
+          runbook: "labs/monitoring/README.md#runbook-exporter-down"
+
+  - name: host-resources
+    rules:
+      - alert: HostHighCpuLoad
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{job="node-exporter",mode="idle"}[5m])) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+          service: host
+        annotations:
+          summary: "CPU above 80 % for 5 minutes ({{ $labels.instance }})"
+          description: >-
+            Sustained CPU pressure. On a lab host this is usually a runaway process or a
+            legitimate batch job; see the CPU runbook before killing anything.
+          runbook: "labs/monitoring/README.md#runbook-high-cpu"
+
+      - alert: HostCriticalCpuLoad
+        expr: 100 - (avg by (instance) (rate(node_cpu_seconds_total{job="node-exporter",mode="idle"}[5m])) * 100) > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: host
+        annotations:
+          summary: "CPU above 95 % for 2 minutes ({{ $labels.instance }})"
+          description: >-
+            The host is saturated; logins and health checks start to time out.
+          runbook: "labs/monitoring/README.md#runbook-high-cpu"
+
+      - alert: HostHighMemoryUsage
+        expr: (1 - node_memory_MemAvailable_bytes{job="node-exporter"} / node_memory_MemTotal_bytes{job="node-exporter"}) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          service: host
+        annotations:
+          summary: "Memory above 85 % for 5 minutes ({{ $labels.instance }})"
+          description: >-
+            Available memory is nearly exhausted. Check the largest RSS processes before
+            the OOM killer chooses one for you.
+          runbook: "labs/monitoring/README.md#runbook-high-memory"
+
+      - alert: HostDiskSpaceLow
+        expr: >-
+          100 * (1 - node_filesystem_avail_bytes{job="node-exporter",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+          / node_filesystem_size_bytes{job="node-exporter",fstype!~"tmpfs|overlay|squashfs|ramfs"}) > 85
+        for: 5m
+        labels:
+          severity: warning
+          service: host
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} above 85 % on {{ $labels.instance }}"
+          description: >-
+            A full disk breaks logs, uploads and databases. Find the growth (du / journalctl)
+            before it reaches 100 %.
+          runbook: "labs/monitoring/README.md#runbook-disk-almost-full"
+
+      - alert: HostDiskSpaceCritical
+        expr: >-
+          100 * (1 - node_filesystem_avail_bytes{job="node-exporter",fstype!~"tmpfs|overlay|squashfs|ramfs"}
+          / node_filesystem_size_bytes{job="node-exporter",fstype!~"tmpfs|overlay|squashfs|ramfs"}) > 95
+        for: 2m
+        labels:
+          severity: critical
+          service: host
+        annotations:
+          summary: "Disk {{ $labels.mountpoint }} above 95 % on {{ $labels.instance }}"
+          description: >-
+            Service failure is imminent: writers will get ENOSPC. Free space or grow the
+            volume now.
+          runbook: "labs/monitoring/README.md#runbook-disk-almost-full"

@@ -23,6 +23,10 @@ httpx2>=2.16,<3.0
 
 ruff>=0.5,<1.0
 
+# Parses the monitoring lab's YAML (docker-compose, Prometheus config/rules, Grafana
+# provisioning) in labs/tests. Test tooling only, never installed in the runtime image.
+pyyaml>=6.0,<7.0
+
 # Builds the PDF guides (scripts/build_guide_pdf.py: Markdown -> HTML -> Edge -> PDF).
 # Development/docs only: never installed in the runtime image and never imported by the
 # application. Without it the PDF script exits with "install the converter first".

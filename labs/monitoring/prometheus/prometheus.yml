@@ -1,0 +1,41 @@
+# Prometheus scrape configuration for the TransitionProof monitoring lab.
+# Mounted read-only at /etc/prometheus/prometheus.yml by docker-compose.yml.
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    project: transitionproof
+    environment: local-lab
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # Prometheus watching itself - proves the instance is alive and gives a base series.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # Host metrics: CPU, memory, disk, network, load (node_exporter).
+  - job_name: node-exporter
+    static_configs:
+      - targets: ["node-exporter:9100"]
+
+  # Application availability and latency: blackbox_exporter probes the backend's health
+  # endpoint from outside the process. The target is the backend started on the Docker
+  # host's port 8000 (see README "Start the backend first").
+  - job_name: blackbox-http
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://host.docker.internal:8000/api/v1/health
+    relabel_configs:
+      # The probe target becomes a parameter; the scrape address becomes the exporter.
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

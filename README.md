@@ -10,10 +10,12 @@ upload the evidence produced during that migration, run automated verification
 checks against it, detect configuration drift, surface risks, and produce an
 audit-ready readiness assessment.
 
-**Current status: Phase 6 complete** - evidence upload with three-layer file validation,
-SHA-256 provenance, a storage abstraction that S3 can implement later, and download/update/
-delete under the same role + project permissions as Phase 5. The verification engine and the
-UI come in later phases (see `docs/ROADMAP.md`).
+**Status: all phases complete.** FastAPI backend and React/TypeScript frontend, 445 backend
+tests (24 of them against real PostgreSQL), 81 frontend unit tests, 12 Playwright tests, a
+Terraform AWS reference configuration (validated by plan, never applied), a GitHub Actions
+pipeline with read-only backend / frontend / e2e / security / labs / terraform / docker jobs
+plus an opt-in GHCR publish job, and the Infrastructure Operations labs in `labs/`. A
+free-tier deployment option is in `docs/FREE-TIER-DEPLOYMENT.md`.
 
 ---
 
@@ -44,6 +46,77 @@ UI come in later phases (see `docs/ROADMAP.md`).
 ```
 
 Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
+
+---
+
+## Infrastructure Operations portfolio
+
+Alongside the application there is a hands-on operations track aimed at an Infrastructure
+Specialist / Infrastructure Operations role: shell tooling for Linux hosts, a local
+Prometheus + Grafana monitoring stack, six incident tickets with runbooks, networking notes
+with exercises, a working backup and restore drill, and the CI job that checks them.
+Index: [labs/README.md](labs/README.md) · interview pack: [docs/INFRASTRUCTURE-OPS-PORTFOLIO.md](docs/INFRASTRUCTURE-OPS-PORTFOLIO.md)
+
+```
++------------------------- application -------------------------+   +-------- operations labs --------+
+|  React SPA --HTTPS--> FastAPI (/api/v1) --> PostgreSQL         |   | labs/linux-ops       bash scripts|
+|                         |  evidence -> S3 / local storage     |   | labs/monitoring      Prometheus +|
+|                         +- Alembic migrations, PDF reports    |   |                      Grafana     |
++----------------------------------------------------------------+   | labs/incidents       6 tickets  |
+                 ^ CI: 7 read-only jobs + optional publish            | labs/networking      notes+6    |
+                 |  + labs job: bash -n, shellcheck, pytest          |                      drills     |
+                                                                    | labs/backup-restore  backup /    |
+                                                                    |                      verify /   |
+                                                                    |                      restore    |
+                                                                    +--------------+------------------+
+                                                                                   | blackbox probe
+                                                                                   v GET /api/v1/health
+```
+
+### Objectives
+- Show Linux, networking, monitoring, backup/restore and incident-response skills through
+  runnable artefacts, not slides.
+- Tie every lab back to the real application: the probe checks its health endpoint, the
+  incident tickets quote its `check_setup.py` guard, the backup drill copies its data shape.
+- Keep everything local and free: no cloud account is required to run any lab.
+
+### Tools used
+| Area | Tools |
+|---|---|
+| Linux operations | bash, `/proc`, `ps`, `ss`, `systemctl`, `journalctl`, `df`, `du`, `lsof`, `shellcheck` |
+| Monitoring | Prometheus, PromQL, Grafana provisioning, node_exporter, blackbox_exporter, Docker Compose |
+| Incident management | Markdown tickets with severity/impact/status; alert runbooks tied to `alerts.yml` anchors |
+| Networking | `ip`, `ipconfig`, `ping`, `nslookup`/`Resolve-DnsName`, `tracert`/`traceroute`, `ss`/`netstat`, `curl`, `nc` |
+| Backup / restore | Python stdlib (`sqlite3` online backup API, `hashlib`), `pg_dump`/`pg_restore` equivalents |
+| Automation | GitHub Actions, actionlint, Terraform (fmt/validate/plan only), Dockerfiles, `pip-audit`, `npm audit`, custom secret scanner |
+
+### Setup
+1. Application: see "Quick start" below and `docs/PHASE-1-GUIDE.md` (backend venv + frontend npm).
+2. Labs, no Docker or Linux needed for this one: `pip install pytest pyyaml shellcheck-py && python -m pytest labs/tests -q`
+3. Linux scripts on WSL or a VM: `cd labs/linux-ops && chmod +x *.sh && ./health_check.sh`
+4. Monitoring demo (Docker, backend on host port 8000): `cd labs/monitoring && GRAFANA_ADMIN_PASSWORD='local-only' docker compose up -d`, then http://localhost:3000
+5. Backup drill: commands in `labs/backup-restore/README.md`
+
+### Measurable evidence (executed, not projected)
+| Check | Result | Command |
+|---|---|---|
+| Backend test suite (incl. 24 PostgreSQL tests) | 445 passed, 0 skipped | `pytest -q` in `backend/` with `TP_TEST_POSTGRES_URL` |
+| Frontend unit tests + coverage | 81 passed; statements 61.18 %, lines 62.66 % (floors 60/60) | `npm run test:coverage` in `frontend/` |
+| Playwright E2E + visual | 12 passed (8 journeys + 4 screenshot baselines, Windows + Edge) | `npx playwright test` |
+| Infrastructure labs | 22 passed: shell syntax/shellcheck, monitoring config + runbook anchors, incident completeness, backup/restore round trip, tamper detection, overwrite refusal | `pytest labs/tests -q` |
+| Shell scripts | `bash -n` and `shellcheck 0.12.0 --severity=warning` clean on 4 scripts | `shellcheck labs/linux-ops/*.sh` |
+| Terraform | fmt clean, validate valid, offline plans 49 / 59 / 51 to add (never applied) | `terraform validate`, `terraform plan` with `offline_plan=true` |
+| Workflow | actionlint 1.7.7 exit 0; 8 jobs (7 read-only + optional publish) | `actionlint .github/workflows/ci.yml` |
+| Security | pip-audit (one documented Pillow ignore), npm audit 0, secret scan clean | CI `security` job; `python scripts/secret_scan.py` |
+
+### Screenshots guidance
+Nothing is committed under `docs/screenshots/` because a real screenshot must come from
+your own run. Capture: the Grafana overview (green "API reachable" plus CPU/memory/disk
+graphs), `/alerts` with a rule firing, `health_check.sh` OK and WARN runs showing exit codes
+0 and 1, one incident ticket in your notes tool, and the backup -> verify -> restore ->
+refusal sequence. Use a terminal font of at least 14 pt, crop to the relevant panel, and
+caption what the viewer should notice. The full list is in
+`docs/INFRASTRUCTURE-OPS-PORTFOLIO.md` section 4.
 Learning guide for Phase 1: [docs/PHASE-1-GUIDE.md](docs/PHASE-1-GUIDE.md)
 
 ---
