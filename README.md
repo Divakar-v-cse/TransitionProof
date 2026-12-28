@@ -349,3 +349,8 @@ report.
 
 Guides: `docs/PHASE-1-GUIDE.md` … `docs/PHASE-15-GUIDE.md`, plus
 `docs/TRANSITIONPROOF-COMPLETE-GUIDE.md` and `TRANSITIONPROOF_COMPLETE_PROJECT_DOCUMENTATION.pdf`.
+
+**$0/month alternative:** [docs/FREE-TIER-DEPLOYMENT.md](docs/FREE-TIER-DEPLOYMENT.md) —
+Vercel (frontend) + Render (backend) + Supabase (PostgreSQL) + Cloudflare R2 (evidence
+storage). It uses the same code and environment variables, leaves `terraform/` untouched,
+and documents the free-tier limits and their risks. Nothing in it is deployed automatically.

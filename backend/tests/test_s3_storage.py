@@ -426,3 +426,28 @@ def test_switching_back_reports_the_evidence_as_missing(
     download = engineer_client.get(f"/api/v1/evidence/{evidence_id}/download")
     assert download.status_code == 404
     assert download.json()["error"]["code"] == "storage_missing"
+
+
+def test_custom_endpoint_region_auto_and_path_style_reach_boto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Cloudflare R2 / MinIO shape: endpoint URL, region "auto", path addressing.
+
+    No request is made here - only the client is constructed - but this is the seam
+    that decides where the S3 backend sends its calls. If the endpoint or the
+    addressing style were dropped, an R2 deployment would silently be pointed at an
+    AWS bucket instead of the configured one.
+    """
+    pytest.importorskip("boto3")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "test-key")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "test-secret")
+    endpoint = "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com"
+    monkeypatch.setattr(settings, "s3_region", "auto")
+    monkeypatch.setattr(settings, "s3_endpoint_url", endpoint)
+    monkeypatch.setattr(settings, "s3_addressing_style", "path")
+
+    client = s3_storage._build_client()
+
+    assert client.meta.endpoint_url.rstrip("/") == endpoint
+    assert client.meta.region_name == "auto"
+    assert client.meta.config.s3 == {"addressing_style": "path"}
