@@ -2796,9 +2796,10 @@ Configuration is entirely environment: `STORAGE_BACKEND`, `S3_BUCKET` (required 
 
 In the Terraform stack the ECS task runs with `STORAGE_BACKEND=s3`, `S3_BUCKET`, `S3_REGION`
 and `S3_PREFIX=evidence`; its task role is limited to `s3:GetObject`, `s3:PutObject`,
-`s3:DeleteObject`, `s3:ListBucket` on that bucket and its objects, `kms:Decrypt` /
-`kms:GenerateDataKey` on the project key, and `secretsmanager:GetSecretValue` on the database
-secret. The bucket has versioning enabled, default SSE-KMS with a bucket key, and all four
+`s3:DeleteObject`, `s3:ListBucket` on that bucket and its objects and `kms:Decrypt` /
+`kms:GenerateDataKey` on the project key. The task role has no Secrets Manager permission:
+the database URL and signing key are injected by the ECS agent through the execution role
+(§12.6). The bucket has versioning enabled, default SSE-KMS with a bucket key, and all four
 public-access blocks set.
 
 The S3 backend has **36 tests** against moto's in-process S3 (no AWS account, no bucket, no
@@ -2860,8 +2861,9 @@ automatically, and no backend block is hard-coded.
 | `networking` | VPC, public and private subnets across the AZ list, internet gateway, one NAT gateway (deliberate cost trade-off), route tables and associations |
 | `security` | Customer-managed KMS key and three security groups: ALB (HTTPS in), ECS (only from the ALB), RDS (only from ECS), with explicit egress |
 | `storage` | Evidence bucket: versioning, default SSE-KMS with bucket key, all four public-access blocks |
-| `database` | RDS PostgreSQL 16 subnet group and instance (`db.t4g.micro`, 20→100 GB, encrypted with the project key, not publicly accessible, 7-day backups, deletion protection on, final snapshot kept), random password, Secrets Manager secret holding username / password / host / port / dbname |
-| `compute` | ECS cluster, task execution role, task role, task definition (Fargate, 512 CPU / 1024 memory), service (2 tasks), ALB with HTTP listener and an HTTPS listener when TLS is configured, target group, CloudWatch log configuration, environment including `STORAGE_BACKEND=s3`, `S3_*`, `LOG_FORMAT=json` |
+| `database` | RDS PostgreSQL 16 subnet group and instance (`db.t4g.micro`, 20→100 GB, encrypted with the project key, not publicly accessible, 7-day backups, deletion protection on, final snapshot kept), random password, Secrets Manager secret holding username / password / host / port / dbname, and a sensitive `database_url` output: the URL-encoded `postgresql+psycopg://…?sslmode=require` URL SQLAlchemy is given |
+| `app_secrets` | One CMK-encrypted Secrets Manager secret (`<name>-app`) holding `DATABASE_URL` (from the database module) and `SECRET_KEY` (a 64-character alphanumeric `random_password`). Nothing in it is typed by a human |
+| `compute` | ECS cluster, task execution role (plus an inline policy for the one application secret and `kms:Decrypt` on the project key), task role (S3 and KMS only), task definition (Fargate, 512 CPU / 1024 memory) with a `secrets` block injecting `DATABASE_URL` and `SECRET_KEY`, service (2 tasks), ALB with HTTP listener and an HTTPS listener when TLS is configured, target group, CloudWatch log configuration, environment including `STORAGE_BACKEND=s3`, `S3_*`, `LOG_FORMAT=json` |
 | `monitoring` | Log group (30-day retention) and three CloudWatch alarms: ALB 5xx, unhealthy hosts, database CPU |
 | `ecr` (optional) | Repository and a lifecycle policy, created only when `create_ecr_repository=true` |
 | `alerts` (optional) | SNS topic and optional email subscription (`create_alarm_topic`, `alarm_email`); an existing topic ARN wins via `alarm_sns_topic_arn`; an email subscription stays `PendingConfirmation` until a human clicks the link |
@@ -2882,29 +2884,53 @@ Executed on this date with Terraform 1.9.8 on Windows:
 | `terraform fmt -check -recursive` | exit 0 |
 | `terraform init -backend=false -input=false` | providers installed, no backend |
 | `terraform validate` | "Success! The configuration is valid." |
-| `terraform plan -var-file=ci-plan.tfvars.json` | **45 to add**, 0 change, 0 destroy |
-| same + `domain_name`, `create_route53_zone`, `route53_zone_name`, `create_ecr_repository`, `create_alarm_topic`, `alarm_email` | **55 to add**, 0 change, 0 destroy |
-| same + `domain_name`, `certificate_arn`, `route53_zone_id` | **47 to add**, 0 change, 0 destroy |
+| `terraform plan -var-file=ci-plan.tfvars.json` | **49 to add**, 0 change, 0 destroy |
+| same + `domain_name`, `create_route53_zone`, `route53_zone_name`, `create_ecr_repository`, `create_alarm_topic`, `alarm_email` | **59 to add**, 0 change, 0 destroy |
+| same + `domain_name`, `certificate_arn`, `route53_zone_id` | **51 to add**, 0 change, 0 destroy |
+| `terraform show -json plan-default.tfplan` | 49 resource changes; the task definition references `var.app_secret_arn` twice and no longer contains `DATABASE_SECRET_ARN`; the `task_execution_secrets` policy is present |
 | `domain_name` alone (no certificate, no zone) | refused by a resource precondition at `modules/edge/main.tf`: "DOMAIN_NAME is set without CERTIFICATE_ARN, so ACM needs a DNS validation record. Set ROUTE53_ZONE_ID … or CREATE_ROUTE53_ZONE=true with ROUTE53_ZONE_NAME." |
 
-**Known gap before a first `terraform apply` (found during this review, not hidden).**
-The stack has never been applied, and reading the task definition against
-`app/core/config.py` shows two wires that are not connected:
+**Runtime secrets wiring (fixed 28 December 2026, commit `94a8ff8`).**
+The first version of this stack had a real gap: the task ran with
+`ENVIRONMENT=production`, but `SECRET_KEY` was not injected at all, and it passed
+`DATABASE_SECRET_ARN` as a plain environment variable while the application reads
+`DATABASE_URL` — and that secret stores username, password, host, port and dbname as separate
+JSON keys that ECS cannot assemble into a URL. A first apply would have created the
+infrastructure and started tasks that exit at import. The wiring is now:
 
-* The task runs with `ENVIRONMENT=production`, and `Settings` refuses to start in production
-  with the placeholder `SECRET_KEY` or a key shorter than 32 characters. The task definition
-  does not inject `SECRET_KEY`.
-* The task receives `DATABASE_SECRET_ARN` as a plain environment variable, but the application
-  does not read that name; it reads `DATABASE_URL`. The secret stores username, password,
-  host, port and dbname as separate JSON keys, so ECS `secrets` cannot assemble a URL from them
-  alone.
+* **`modules/app_secrets`** creates `<name>-app`, a Secrets Manager secret encrypted with the
+  project's customer-managed KMS key, holding two keys: `DATABASE_URL` (passed in from the
+  database module) and `SECRET_KEY` (a 64-character alphanumeric `random_password`, about 380
+  bits). The DB credentials secret from §12.6's `database` row is kept for operators and
+  rotation; the application never reads it.
+* **`modules/database`** composes `DATABASE_URL` once, next to the password and endpoint it
+  describes: `postgresql+psycopg://<user>:<password>@<rds address>:<port>/<dbname>?sslmode=require`.
+  Every component goes through `urlencode()`, because the generated password deliberately
+  contains `# % + ? = : [ ] { }`-style characters that would otherwise terminate the URL's
+  userinfo or query. `sslmode=require` makes the driver refuse a plaintext connection; it
+  encrypts without pinning the RDS CA (that would need the RDS CA bundle mounted and
+  `verify-full`). The output is marked `sensitive`.
+* **`modules/compute`** replaces the `DATABASE_SECRET_ARN` variable with `app_secret_arn` and
+  uses the ECS container `secrets` block, `valueFrom = "<arn>:DATABASE_URL::"` and
+  `"<arn>:SECRET_KEY::"` (empty version field = current version). The ECS agent — not the
+  application — resolves them at task start.
+* **Roles.** The execution role gains an inline policy `task_execution_secrets`: 
+  `secretsmanager:GetSecretValue` on that one secret ARN and `kms:Decrypt` on the project key
+  (needed because the secret uses a CMK, not the AWS-managed key). The AWS-managed execution
+  policy still covers image pull and logs. The task role loses its
+  `secretsmanager:GetSecretValue` statement: the running process never called Secrets Manager,
+  so the permission was only standing risk.
+* **Names.** `DATABASE_URL` and `SECRET_KEY` are the application's own settings in
+  `app/core/config.py`; nothing new was invented on the Python side.
 
-A first apply would therefore create the infrastructure and start tasks that exit at import.
-The plan, validate and format results above are real; "ready to apply" is not claimed. The
-fix is small and belongs to whichever change first applies the stack: generate a `SECRET_KEY`
-into Secrets Manager and inject it (and a composed `DATABASE_URL`, or the individual parts with
-application support) through the container's `secrets` block, add the matching
-`secretsmanager:GetSecretValue` permission to the execution role, and re-run the three plans.
+Verified without applying: `fmt` clean, `validate` valid, the three plans above, and a URL
+composed exactly as `modules/database` does it — with every special character the password
+generator allows — round-trips through SQLAlchemy `make_url` (password intact, driver
+`postgresql+psycopg`, query `sslmode=require`) and loads into `Settings(environment=
+"production")` without triggering the secret-key or storage guards. What a plan cannot show
+is the resolved `container_definitions` (the secret ARN is created in the same run, so the
+value is unknown until apply); the first `terraform apply` remains the only proof that ECS
+resolves the two secret keys at runtime. The stack is still **never applied**.
 
 ### 12.7 CI/CD pipeline
 
@@ -2960,9 +2986,10 @@ Audit results on this date, with the commands that produced them:
 
 | Check | Result |
 |---|---|
-| `python scripts/secret_scan.py` | "Secret scan clean: 241 tracked files checked, 76 skipped", exit 0 — run once the Phase F files were staged, so the scanner and the CI tfvars were themselves scanned |
+| `python scripts/secret_scan.py` | "Secret scan clean: 242 tracked files checked, 76 skipped", exit 0 — the one shape that looked like a credential (`modules/database/main.tf`, the composed URL) carries an explicit `secret-scan: ignore` with its reason: it holds only HCL interpolations |
 | `pip-audit -r backend/requirements.txt` | 1 advisory: **pillow 13.0.0, CVE-2026-137940**, no fixed version published |
 | `pip-audit … --ignore-vuln CVE-2026-137940` | "No known vulnerabilities found, 1 ignored", exit 0 |
+| `pip-audit -r backend/requirements-dev.txt` | only pillow CVE-2026-137940 (after `pytest` was raised to `>=9.0.3` for PYSEC-2026-1845); the dev requirements are not installed in the runtime image |
 | `npm audit` / `npm audit --omit=dev` | 0 vulnerabilities in both |
 
 **Pillow CVE-2026-137940 reviewed, accepted, pinned as an exception.** The advisory is an
@@ -3085,6 +3112,11 @@ Fixed (not exposed as settings): `JWT_ALGORITHM=HS256`, `JWT_ISSUER=transitionpr
 `JWT_AUDIENCE=transitionproof-api`. AWS credentials are never settings — boto3's own chain
 resolves them.
 
+In the ECS task (`ENVIRONMENT=production`) two of these are not plain environment entries:
+`DATABASE_URL` and `SECRET_KEY` are injected from the `<name>-app` Secrets Manager secret
+through the container `secrets` block (§12.6); the task also sets `STORAGE_BACKEND=s3`,
+`S3_BUCKET`, `S3_REGION`, `S3_PREFIX=evidence` and `LOG_FORMAT=json` as ordinary values.
+
 Frontend (`frontend/.env`): `VITE_API_BASE` (default `/api/v1`), `VITE_PROXY_TARGET`
 (dev proxy target only). Test-only switches: `TP_TEST_POSTGRES_URL` (enables the 24 PostgreSQL
 tests), `PLAYWRIGHT_CHANNEL` (`msedge` default, `chromium` in CI).
@@ -3095,15 +3127,15 @@ Commands executed on 28 December 2026 in this workspace:
 
 | Command | Result |
 |---|---|
-| `python -m pytest -q` (backend, `TP_TEST_POSTGRES_URL` set) | **444 passed, 0 failed, 0 skipped** in 170.36 s |
+| `python -m pytest -q` (backend, `TP_TEST_POSTGRES_URL` set) | **444 passed, 0 failed, 0 skipped** — 253.40 s on pytest 8.4.2 and again 265.01 s on pytest 9.2.0 after the dev-dependency bump; the standalone run earlier in the day took 170.36 s |
 | `python -m ruff check .` (backend) and `ruff check scripts` | All checks passed |
 | `python -m alembic upgrade head` / `alembic check` (fresh SQLite) | 10 revisions applied; "No new upgrade operations detected." |
 | `python check_setup.py` (env vars set, no `.env`) | "No blocking problems. 1 warning(s)." exit 0 |
-| `npm run test:coverage` (frontend) | **81 passed** in 7 files; statements **61.18 %**, branches **47.27 %**, functions **45.84 %**, lines **62.66 %** — above the 60/45/45/60 floors |
+| `npm run test:coverage` (frontend) | **81 passed** in 7 files; statements **61.29 %** (559/912), branches **47.40 %** (374/789), functions **45.84 %** (127/277), lines **62.79 %** (508/809) — above the 60/45/45/60 floors. A few async paths are timing-dependent, so these move by a fraction of a percent between runs (the first pass on this date read 61.18 / 47.27 / 45.84 / 62.66) |
 | `npm run lint` and `npm run test:types` | clean (application and test TypeScript projects) |
 | `npm run build` | `index-Bbq4lNYB.js` 625.87 kB (gzip 175.64 kB), CSS 20.63 kB, built in 1.03 s; chunk-size warning over 500 kB |
-| `npx playwright test` | **12 passed** (8 journeys + 4 visual baselines) in 11.9 s on Windows + Edge |
-| `terraform fmt -check -recursive`, `validate`, plans | see §12.6 (45 / 55 / 47 to add; precondition refusal) |
+| `npx playwright test` | **12 passed** (8 journeys + 4 visual baselines) in 12.7 s on Windows + Edge |
+| `terraform fmt -check -recursive`, `validate`, plans | see §12.6 (49 / 59 / 51 to add; precondition refusal) |
 | `actionlint` 1.7.7 | exit 0 |
 | `python scripts/secret_scan.py` | clean, exit 0 |
 | `pip-audit -r backend/requirements.txt` | one advisory (Pillow), no fix; with the pinned ignore: 0 unignored, exit 0 |
@@ -3163,6 +3195,17 @@ Troubleshooting the failures this project has actually produced:
   and compared with the Markdown.
 * Fixes made during this pass: `scripts/build_guide_pdf.py` (PLW1510, explicit `check=False`);
   `backend/check_setup.py` (missing `.env` no longer blocks a clean checkout); this section.
+* Second pass, same date: the Terraform ECS secrets gap described in §12.6 was closed in
+  commit `94a8ff8` — `app_secrets` module, composed and URL-encoded `DATABASE_URL` with
+  `sslmode=require`, ECS `secrets` injection of `DATABASE_URL` and `SECRET_KEY`, execution-role
+  policy for the one secret plus `kms:Decrypt`, task role reduced to S3 and KMS. Plans moved
+  from 45 / 55 / 47 to 49 / 59 / 51 to add. `markdown` is now declared in
+  `backend/requirements-dev.txt` because the documented PDF build needs it, and `pytest` in
+  the same file is raised to `>=9.0.3,<10.0` — the first release fixing PYSEC-2026-1845
+  (predictable `/tmp/pytest-of-<user>` directories on UNIX, a local test-host issue; the
+  runtime image never installs pytest). The full suite was re-run under pytest 9.2.0: 444
+  passed. `pip-audit -r requirements-dev.txt` now reports only the accepted Pillow advisory.
+  Still never applied.
 * Phases on this date: A (PostgreSQL concurrency tests), B (S3 backend), D (structured
   logging) were already committed; C was completed (coverage gate, route smoke tests, axe
   sweep, Playwright journeys and baselines); E was completed (optional edge/ECR/alerts/DNS
@@ -3174,6 +3217,6 @@ Troubleshooting the failures this project has actually produced:
 
 **Kannada.** ಇದು 28 ಡಿಸೆಂಬರ್ 2026 ರ ನಿಜವಾದ ಸ್ಥಿತಿ. Backend 444 test, frontend 81 test, E2E 12
 test — ಎಲ್ಲವೂ pass. S3 storage, structured logging, PostgreSQL concurrency test, ಆರು CI jobs,
-ಮತ್ತು ಐಚ್ಛಿಕ Terraform features ಸೇರಿವೆ. Terraform ಇನ್ನೂ apply ಮಾಡಿಲ್ಲ ಮತ್ತು ಅದಕ್ಕೆ ಎರಡು
-wiring gaps ಇವೆ (§12.6). Docker ಈ ಯಂತ್ರದಲ್ಲಿ ಇಲ್ಲ, GitHub push ಇನ್ನೂ ಆಗಿಲ್ಲ. ಈ ದಾಖಲೆ ಮತ್ತು PDF
+ಮತ್ತು ಐಚ್ಛಿಕ Terraform features ಸೇರಿವೆ. Terraform ಇನ್ನೂ apply ಮಾಡಿಲ್ಲ; ECS secrets wiring
+ಸರಿಪಡಿಸಲಾಗಿದೆ (§12.6). Docker ಈ ಯಂತ್ರದಲ್ಲಿ ಇಲ್ಲ, GitHub push ಇನ್ನೂ ಆಗಿಲ್ಲ. ಈ ದಾಖಲೆ ಮತ್ತು PDF
 ಇದೇ Markdown ನಿಂದ ಮಾಡಲಾಗಿದೆ.

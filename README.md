@@ -340,5 +340,10 @@ report.
 | Terraform | `fmt` clean, `validate` success, `plan` 45 add / 0 change / 0 destroy (never applied) |
 | Docker | both images build; `docker compose up --wait` reports both containers healthy, API answers through nginx |
 
+> **Later release state (28 December 2026):** 444 backend tests passing with PostgreSQL, 81
+> frontend unit tests, 12 Playwright tests, Terraform plan of 49 resources with `DATABASE_URL`
+> and `SECRET_KEY` injected into ECS from Secrets Manager. Recorded and dated in
+> `docs/TRANSITIONPROOF-COMPLETE-GUIDE.md` §12; the table above is the 29 November snapshot.
+
 Guides: `docs/PHASE-1-GUIDE.md` … `docs/PHASE-15-GUIDE.md`, plus
 `docs/TRANSITIONPROOF-COMPLETE-GUIDE.md` and `TRANSITIONPROOF_COMPLETE_PROJECT_DOCUMENTATION.pdf`.
