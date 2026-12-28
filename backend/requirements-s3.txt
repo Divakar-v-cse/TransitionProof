@@ -1,0 +1,14 @@
+# Optional: S3-compatible storage backend (STORAGE_BACKEND=s3).
+# Install: python -m pip install -r requirements-s3.txt
+#
+# Kept out of requirements.txt on purpose: a deployment that stores evidence on its
+# own disk (the default) should not carry an AWS SDK it never calls. The backend is
+# imported lazily, so the application starts without this file being installed and
+# only fails - loudly - when STORAGE_BACKEND=s3 is selected and boto3 is missing.
+#
+# No botocore pin: boto3 declares the botocore range it was built against, and pinning
+# both independently is how a resolver ends up installing a mismatched pair.
+#
+# Credentials are NOT configured here or in the application. boto3 resolves
+# AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY, ~/.aws, SSO, or the instance/task role.
+boto3>=1.35,<2.0

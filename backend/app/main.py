@@ -42,6 +42,7 @@ from app.core.logging import configure_logging, get_logger
 from app.core.middleware import RequestContextMiddleware
 from app.db.init_db import init_db
 from app.db.session import dispose_engine
+from app.services.storage import describe_storage
 from app.services.users import enforce_token_lifetime_limit
 
 logger = get_logger(__name__)
@@ -146,12 +147,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     configure_logging()
     settings.ensure_directories()
     logger.info(
-        "startup service=%s version=%s environment=%s debug=%s",
+        "startup service=%s version=%s environment=%s debug=%s log_level=%s log_format=%s "
+        "storage_backend=%s",
         settings.app_name,
         settings.app_version,
         settings.environment,
         settings.debug,
+        settings.log_level,
+        settings.log_format,
+        settings.storage_backend,
     )
+    # Which backend is live, in one line, without any credential in it. "Where does the
+    # evidence actually go?" is the first question in every incident call.
+    logger.info("storage_configured %s", describe_storage())
     try:
         # Development convenience: create missing tables so the app starts on a
         # clean machine. Production sets AUTO_CREATE_TABLES=false and runs

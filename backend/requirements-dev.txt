@@ -2,6 +2,10 @@
 # Install: python -m pip install -r requirements-dev.txt
 
 -r requirements.txt
+# The S3 backend and its dev-only test double. `moto` runs an in-process S3 server,
+# so the storage tests need no AWS account, no bucket and no credentials.
+-r requirements-s3.txt
+moto[s3]>=5.0,<6.0
 
 pytest>=8.0,<9.0
 pytest-cov>=5.0,<7.0

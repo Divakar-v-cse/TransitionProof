@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from app.core.enums import UserRole
 from app.core.errors import ForbiddenError, UnauthorizedError
+from app.core.logging import bind_log_context
 from app.core.security import TokenClaims, TokenError, decode_access_token
 from app.db.session import get_db
 from app.models.user import User
@@ -85,6 +86,11 @@ def get_current_user(
     if not user.is_active:
         raise ForbiddenError("This account has been disabled.", code="account_disabled")
 
+    # Every log line written after this point in the request carries the user id.
+    # This dependency runs in a worker thread; `bind_log_context` mutates the
+    # request's context dict in place, which is what makes the value visible to the
+    # middleware's access line (see app/core/logging.py for why `set()` is not used).
+    bind_log_context(user_id=user.id)
     return user
 
 

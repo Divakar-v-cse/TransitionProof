@@ -168,6 +168,9 @@ def create_evidence(
             project_id=project.id,
             extension=spec.extension,
             max_bytes=settings.upload_limit_bytes,
+            # The MIME type we validated from the magic bytes, not the one the client
+            # declared - so an S3 object's ContentType is as trustworthy as the file.
+            content_type=spec.canonical_mime,
         )
     except StorageTooLargeError as exc:
         # The partial file was already removed by the storage layer.

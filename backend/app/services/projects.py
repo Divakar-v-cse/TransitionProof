@@ -48,7 +48,7 @@ from sqlalchemy.orm import Session
 
 from app.core.enums import ProjectStatus, UserRole, allowed_transitions, is_transition_allowed
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
-from app.core.logging import get_logger
+from app.core.logging import bind_log_context, get_logger
 from app.models.evidence import Evidence
 from app.models.project import MigrationProject
 from app.models.project_member import ProjectMember
@@ -133,6 +133,7 @@ def create_project(db: Session, payload: ProjectCreate, actor: User) -> Migratio
         ) from exc
 
     db.refresh(project)  # load server-side values (ids, timestamps) back into memory
+    bind_log_context(project_id=project.id)
     audit_service.record(
         db,
         action="project.created",
@@ -158,6 +159,10 @@ def get_project(db: Session, project_id: int) -> MigrationProject:
 
 def get_project_for_view(db: Session, project_id: int, actor: User) -> MigrationProject:
     """Fetch a project the actor is allowed to see, or pretend it does not exist."""
+    # Every endpoint that works inside a project - evidence, verifications, drift,
+    # risks, readiness, reports - reaches the project through this function, so this
+    # one line puts the project id on all of their log lines.
+    bind_log_context(project_id=project_id)
     project = get_project(db, project_id)
     if not can_view(db, project, actor):
         logger.info(

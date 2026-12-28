@@ -77,12 +77,38 @@ def _check_configuration() -> HealthCheckItem:
 
 
 def _check_storage() -> HealthCheckItem:
-    """Verify the evidence folder exists and the process can write to it.
+    """Verify the configured storage backend is usable.
 
-    `os.access` is a cheap permission check. It can lie on network shares, which
-    is why check_setup.py performs a real write; a health probe must stay fast,
-    so we accept the cheap check here and keep the real write for startup.
+    Two backends, two questions:
+
+      * local - does the evidence folder exist and can this process write to it?
+        `os.access` is a cheap permission check. It can lie on network shares, which
+        is why check_setup.py performs a real write; a health probe must stay fast,
+        so we accept the cheap check here and keep the real write for startup.
+      * s3 - does `HeadBucket` answer? A bucket name in the settings proves nothing
+        about reachability, and reporting "ok" without a call would be the kind of
+        hard-coded health check this module was written to avoid. A failure is
+        reported as `degraded` with the exception class only - never the bucket
+        policy or a credential in the message.
     """
+    if settings.uses_s3:
+        try:
+            from app.services.s3_storage import build_s3_storage
+
+            build_s3_storage().check()
+        except Exception as exc:  # noqa: BLE001 - any failure means "not usable"
+            logger.warning("s3 health check failed: %s", exc.__class__.__name__)
+            return HealthCheckItem(
+                name="storage",
+                status="degraded",
+                detail=f"s3 bucket not reachable: {exc.__class__.__name__}",
+            )
+        return HealthCheckItem(
+            name="storage",
+            status="ok",
+            detail=f"s3 bucket reachable ({settings.s3_bucket})",
+        )
+
     target = settings.absolute_storage_dir
     if not target.exists():
         return HealthCheckItem(

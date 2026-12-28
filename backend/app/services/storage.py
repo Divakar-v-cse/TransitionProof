@@ -80,7 +80,12 @@ class StoredObject:
 # ---------------------------------------------------------------------------
 @runtime_checkable
 class StorageBackend(Protocol):
-    """The contract every storage backend must satisfy."""
+    """The contract every storage backend must satisfy.
+
+    `content_type` is optional on purpose: it is metadata S3 wants (so a console or a
+    pre-signed URL serves the right type) and the filesystem does not need. A caller
+    that knows the validated MIME type passes it; a caller that does not, still works.
+    """
 
     def save(
         self,
@@ -89,6 +94,7 @@ class StorageBackend(Protocol):
         project_id: int,
         extension: str,
         max_bytes: int,
+        content_type: str | None = None,
     ) -> StoredObject: ...
 
     def iter_chunks(self, key: str) -> Iterator[bytes]: ...
@@ -140,6 +146,7 @@ class LocalFileStorage:
         project_id: int,
         extension: str,
         max_bytes: int,
+        content_type: str | None = None,
     ) -> StoredObject:
         """Stream `stream` to disk while hashing it and enforcing the size limit.
 
@@ -151,7 +158,11 @@ class LocalFileStorage:
         * a failure of any kind removes the partial file, so a rejected upload leaves
           nothing behind. Half a file that no database row points at is a leak that
           only shows up months later as "why is this disk full?".
+
+        `content_type` is accepted for interface parity with S3 and ignored: a file on
+        disk has no content type, and the database already stores the validated MIME.
         """
+        del content_type  # unused by the filesystem backend
         key = f"{project_id}/{uuid4().hex}{extension}"
         target = self._resolve(key)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -255,6 +266,10 @@ class LocalFileStorage:
 # ---------------------------------------------------------------------------
 # Factory - the only place that knows which backend is in use
 # ---------------------------------------------------------------------------
+class StorageConfigurationError(StorageError):
+    """The configured backend cannot be built (missing bucket, missing driver)."""
+
+
 def get_storage() -> StorageBackend:
     """Return the configured backend.
 
@@ -262,12 +277,27 @@ def get_storage() -> StorageBackend:
     engine), constructing it costs a `mkdir` at most, and reading the setting on every
     call is what lets tests point storage at a temporary directory.
 
-    When S3 is added, this function becomes:
-
-        if settings.storage_backend == "s3":
-            return S3Storage(bucket=settings.s3_bucket, ...)
-        return LocalFileStorage(settings.absolute_storage_dir)
-
-    and nothing else in the application changes.
+    The S3 import is inside the branch so boto3 is an *optional* dependency: a
+    deployment that never sets STORAGE_BACKEND=s3 does not need it installed.
     """
+    if settings.storage_backend.strip().lower() == "s3":
+        from app.services.s3_storage import build_s3_storage
+
+        return build_s3_storage()
     return LocalFileStorage(settings.absolute_storage_dir)
+
+
+def describe_storage() -> dict[str, str]:
+    """One-line description of the active backend, for the startup log.
+
+    Deliberately contains no credential, no endpoint query string and no bucket
+    policy - only what an operator needs to confirm which backend is live.
+    """
+    if settings.uses_s3:
+        return {
+            "backend": "s3",
+            "bucket": settings.s3_bucket,
+            "prefix": settings.s3_prefix.strip("/"),
+            "region": settings.s3_region,
+        }
+    return {"backend": "local", "root": str(settings.absolute_storage_dir)}

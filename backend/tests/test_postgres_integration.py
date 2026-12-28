@@ -31,18 +31,15 @@ KANNADA: ಈ ಪರೀಕ್ಷೆಗಳು ನಿಜವಾದ PostgreSQL ಮೇ
 from __future__ import annotations
 
 import hashlib
-import io
 import os
-import uuid
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Iterator
 
 import pytest
-import sqlalchemy as sa
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -59,96 +56,6 @@ pytestmark = pytest.mark.skipif(
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 PASSWORD = "Str0ng-Passphrase-2026"
-
-
-# ---------------------------------------------------------------------------
-# Fixtures
-# ---------------------------------------------------------------------------
-def _admin_url(url: str) -> str:
-    """The same server, but the `postgres` maintenance database (CREATE DATABASE needs it)."""
-    base, _, _ = url.rpartition("/")
-    return f"{base}/postgres"
-
-
-@pytest.fixture(scope="session")
-def pg_database() -> Iterator[str]:
-    """Create a throw-away database, migrate it with Alembic, drop it at the end."""
-    assert PG_URL is not None
-    name = f"tp_it_{uuid.uuid4().hex[:12]}"
-
-    admin = create_engine(_admin_url(PG_URL), isolation_level="AUTOCOMMIT")
-    with admin.connect() as connection:
-        connection.execute(text(f'CREATE DATABASE "{name}"'))
-    admin.dispose()
-
-    url = f"{PG_URL.rpartition('/')[0]}/{name}"
-
-    # Alembic reads settings.database_url, which reads DATABASE_URL. A subprocess with a
-    # patched environment is the honest way to test the same code path `alembic upgrade`
-    # uses in deployment - no hand-rolled create_all sneaking past a broken migration.
-    config = Config(str(BACKEND_DIR / "alembic.ini"))
-    config.set_main_option("script_location", str(BACKEND_DIR / "migrations"))
-    os.environ["TP_TEST_POSTGRES_MIGRATION_URL"] = url
-    try:
-        from alembic import command
-
-        from app.core.config import settings as app_settings
-
-        # `migrations/env.py` reads `settings.database_url`, and `settings` is a single
-        # long-lived object that already parsed the environment when the app was imported.
-        # Setting DATABASE_URL here is not enough - the object must be redirected too, or
-        # Alembic quietly migrates the developer's SQLite file and these tests fail with
-        # "relation does not exist" against an empty PostgreSQL database.
-        previous_url = app_settings.database_url
-        previous_env = os.environ.get("DATABASE_URL")
-        os.environ["DATABASE_URL"] = url
-        app_settings.database_url = url
-        try:
-            command.upgrade(config, "head")
-        finally:
-            app_settings.database_url = previous_url
-            if previous_env is None:
-                os.environ.pop("DATABASE_URL", None)
-            else:
-                os.environ["DATABASE_URL"] = previous_env
-        yield url
-    finally:
-        os.environ.pop("TP_TEST_POSTGRES_MIGRATION_URL", None)
-        admin = create_engine(_admin_url(PG_URL), isolation_level="AUTOCOMMIT")
-        with admin.connect() as connection:
-            connection.execute(text(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)'))
-        admin.dispose()
-
-
-@pytest.fixture(scope="session")
-def pg_engine(pg_database: str) -> Iterator[Engine]:
-    engine = create_engine(pg_database, pool_pre_ping=True)
-    try:
-        yield engine
-    finally:
-        engine.dispose()
-
-@pytest.fixture()
-def clean_db(pg_engine: Engine) -> None:
-    """Empty every table except the migration bookkeeping.
-
-    TRUNCATE ... RESTART IDENTITY CASCADE is one statement, so it is fast and it resets
-    sequences - important here because several assertions compare row ids across a
-    recreate, and a lingering sequence would make those pass for the wrong reason.
-    """
-    with pg_engine.begin() as connection:
-        names = [
-            row[0]
-            for row in connection.execute(
-                text(
-                    "select tablename from pg_tables "
-                    "where schemaname = 'public' and tablename <> 'alembic_version'"
-                )
-            )
-        ]
-        if names:
-            targets = ", ".join(f'"{name}"' for name in names)
-            connection.execute(text(f"TRUNCATE {targets} RESTART IDENTITY CASCADE"))
 
 
 @pytest.fixture()
@@ -278,14 +185,13 @@ def test_foreign_keys_are_enforced_by_the_database(pg_engine: Engine) -> None:
         ).scalar_one()
     assert constraints >= 8, "child tables lost their foreign key to migration_projects"
 
-    with pytest.raises(IntegrityError):
-        with pg_engine.begin() as connection:
-            connection.execute(
-                text(
-                    "insert into project_members (project_id, user_id, created_at) "
-                    "values (999999, 999999, now())"
-                )
+    with pytest.raises(IntegrityError), pg_engine.begin() as connection:
+        connection.execute(
+            text(
+                "insert into project_members (project_id, user_id, created_at) "
+                "values (999999, 999999, now())"
             )
+        )
 
 
 def test_unique_constraints_are_enforced_by_the_database(
@@ -301,9 +207,8 @@ def test_unique_constraints_are_enforced_by_the_database(
     with pg_engine.begin() as connection:
         connection.execute(insert, {"p": project_id, "u": user_id})
 
-    with pytest.raises(IntegrityError):
-        with pg_engine.begin() as connection:
-            connection.execute(insert, {"p": project_id, "u": user_id})
+    with pytest.raises(IntegrityError), pg_engine.begin() as connection:
+        connection.execute(insert, {"p": project_id, "u": user_id})
 
 
 # ---------------------------------------------------------------------------

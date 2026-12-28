@@ -30,3 +30,9 @@ PyJWT>=2.8,<3.0
 # though the deployment path (docker-compose, Terraform RDS, DATABASE_URL) is
 # PostgreSQL - psycopg is the maintained driver for SQLAlchemy 2.x.
 psycopg[binary]>=3.2,<4.0
+
+# PDF report rendering (Phase 12). Reports are a core feature, so the renderer ships
+# with the API. `reports.py` imports it lazily, which hid a missing dependency until a
+# clean install tried to generate a PDF (and the Docker image, built from this file,
+# could not have produced one). Runtime dependency, not a dev extra.
+reportlab>=4.2,<5.0
