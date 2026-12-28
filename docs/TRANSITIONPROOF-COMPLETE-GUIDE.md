@@ -9,8 +9,10 @@ Audit date: 2026-11-28 · Commit audited: `2677c0d`
 > tests, 81 frontend unit tests, 12 Playwright tests, Terraform and CI validation, the security
 > audit and the remaining blockers. §13 adds the first GitHub Actions run (six jobs, all green),
 > Docker verification status, deployment prerequisites, the rollback procedure and known
-> limitations. Sections 1–9 are the historical Phase 1–6 audit and §10–§11 the December updates;
-> where they disagree with §12 or §13, the later section is the measured record.
+> limitations. §14 (Phase I) adds the optional GHCR publish job, `staging.tfvars.example`,
+> the staging configuration review with cost estimates, and the manual publish/deploy
+> runbook. Sections 1–9 are the historical Phase 1–6 audit and §10–§11 the December updates;
+> where sections disagree, the later section is the measured record.
 
 > Every fact in this guide was read from the repository or produced by a command that was
 > actually executed. Where something does not exist, it says so. There is no invented code,
@@ -3592,3 +3594,282 @@ the previous task definition; the rest is §13.9.
 * This section (§13) and the regenerated PDF. No workflow logic was changed: the six jobs
   already passed as committed in `472e164`. Nothing was applied, pushed with force, or
   deployed.
+
+---
+
+## 14. Phase I — Container registry and staging deployment preparation (28 December 2026)
+
+This section prepares the first image publication and the first staging deployment. Nothing
+was published, applied, or created in AWS. The optional publish job described in §14.2 has
+been linted and parsed, but it has **not yet run on GitHub**; its first execution is the
+proof. All commands in §14.5 are for a human with AWS credentials and an approved budget.
+
+### 14.1 CI status of the last runs before this section
+
+Both runs are terminal and both are green for the exact commits they tested.
+
+| Run | Commit | Conclusion | Link |
+|---|---|---|---|
+| #9 `52269316516` | `4a3a28d` (Phase H fixes) | success, 6/6 jobs | https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52269316516 |
+| #10 `52270051798` | `987ef0e` (guide §13) | success, 6/6 jobs | https://github.com/Divakar-v-cse/TransitionProof/actions/runs/52270051798 |
+
+Job results, read from `GET /actions/runs/{id}/jobs` (every job `completed`, conclusion
+`success`):
+
+| Job | #9 duration | #10 duration |
+|---|---|---|
+| Backend (lint, migrate, test) | 1 m 50 s | 2 m 25 s |
+| Frontend (types, tests with coverage, build) | 28 s | 27 s |
+| End-to-end (Playwright journeys) | 43 s | 54 s |
+| Security (dependency audit and secret scan) | 19 s | 25 s |
+| Terraform (fmt, validate, plan) | 17 s | 16 s |
+| Docker images build (backend + frontend) | 1 m 07 s | 51 s (backend 20 s, frontend 9 s) |
+
+Run #10 artifacts: `playwright-report` (199,027 B), `backend-test-results` (8,570 B),
+`frontend-dist` (179,200 B), `frontend-coverage` (174,577 B), two buildx records. Both runs
+built **both** Docker images; the backend build includes `requirements-s3.txt` (boto3).
+
+### 14.2 Optional GHCR publishing job
+
+`.github/workflows/ci.yml` now has a seventh job, `publish`, that is **skipped** unless
+explicitly requested. The six existing jobs are unchanged.
+
+**When it runs**
+
+| Trigger | Six read-only jobs | `publish` |
+|---|---|---|
+| push to `main` | run | skipped |
+| pull request to `main` | run | skipped |
+| `workflow_dispatch`, `publish_images` left at `false` | run | skipped |
+| `workflow_dispatch`, `publish_images = true` | run | **runs after all six succeed** |
+| push of a tag matching `v*` | run | **runs after all six succeed** |
+
+The job declares `needs: [backend, frontend, e2e, security, terraform, docker]`, so a failed
+test, audit, plan or image build blocks publication.
+
+**Permissions and credentials**
+
+| Scope | Where | Purpose |
+|---|---|---|
+| `contents: read` | workflow root (all jobs) | checkout only |
+| `contents: read`, `packages: write` | `publish` job only | push to GHCR |
+| `secrets.GITHUB_TOKEN` | `docker/login-action@v3` in `publish` | registry login as `github.actor` |
+
+No PAT, no long-lived registry password, no AWS credential. The token is the automatic,
+repository-scoped `GITHUB_TOKEN`; it expires with the run. If the organisation restricts
+token permissions, this job-level `packages: write` is the single scope to allow.
+
+**Tags (immutable)**
+
+`docker/metadata-action@v5` with `type=sha,format=long` and `type=ref,event=tag` produces:
+
+* `ghcr.io/divakar-v-cse/transitionproof-backend:sha-<full 40-character commit SHA>` — on
+  every publish;
+* `ghcr.io/divakar-v-cse/transitionproof-frontend:sha-<full SHA>` — likewise;
+* the tag name (for example `v0.1.0`) as an additional tag only when the trigger is a tag push.
+
+Nothing publishes `:latest`, so every deployed reference maps to exactly one commit. The
+image namespace is lowercased in a step (`${GITHUB_REPOSITORY_OWNER,,}`) because GHCR
+rejects upper-case names. Each image also carries `org.opencontainers.image.source` /
+`revision` / `title` labels (metadata-action defaults plus explicit title and description);
+the source label links the package to this repository.
+
+**How to publish (when approved)**
+
+Manual dispatch, no tag: GitHub → Actions → **CI** → *Run workflow* → tick
+*publish_images* → Run workflow. CLI equivalent:
+
+```powershell
+gh auth status                      # must be logged in with workflow scope
+gh workflow run ci.yml --ref main -f publish_images=true
+gh run watch                        # follow it; it fails if any of the six jobs fails
+```
+
+Or a release tag on a commit that is already on `main`:
+
+```powershell
+git tag v0.1.0 987ef0e
+git push origin v0.1.0
+```
+
+The job writes the two tags and digests to the run summary. **Not yet verified:** the job
+itself has never executed. What has been verified on this date is that the workflow lints
+clean with actionlint 1.7.7, parses as YAML, and declares seven jobs with the permission
+scopes above. The first real dispatch is the proof, and the first publish creates both
+packages **private**; make them public (Packages → package → Package settings → Change
+visibility) or pull them through ECR (below) before the ECS task can use them.
+
+**Pulling without a public package**
+
+Fargate must be able to pull the image anonymously. Two supported routes:
+
+1. GHCR: after the first publish, set both packages to public.
+2. ECR: set `create_ecr_repository = true`, apply, then push the same local build:
+   ```powershell
+   aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin <account>.dkr.ecr.ap-south-1.amazonaws.com
+   docker build -t <ecr-repo-url>:staging .\backend
+   docker push <ecr-repo-url>:staging
+   ```
+   and set `container_image` to that URI (the execution role's managed policy already
+   includes ECR pull).
+
+### 14.3 Staging configuration readiness
+
+New file: `terraform/staging.tfvars.example` (copy to `staging.tfvars`, which is gitignored).
+It contains no credentials — every password and key is generated by Terraform. Checked
+against Terraform 1.9.8 with `offline_plan = true` and explicit zones:
+
+| Plan | Result |
+|---|---|
+| `terraform plan -var-file=staging.tfvars.example -var offline_plan=true -var 'availability_zones=["ap-south-1a","ap-south-1b"]'` | **50 to add** (49 default + the one `alb_https` ingress rule for the listed CIDR) |
+| same plus `domain_name=staging.example.com`, `create_route53_zone=true`, `route53_zone_name=example.com` | **56 to add** (adds ACM certificate, validation record, hosted zone, HTTPS listener, DNS alias) |
+| `terraform fmt -check -recursive` | exit 0 |
+
+| Area | State | Note |
+|---|---|---|
+| Remote state | `terraform/backend.tf.example` only (not active) | S3 backend (`encrypt = true`) with the DynamoDB lock table `transitionproof-tf-lock`, as in the example; copy to `backend.tf`, fill bucket/key/region/table, `terraform init -migrate-state` |
+| Variables file | `staging.tfvars.example` | `allowed_ingress_cidrs` has **no default**; `0.0.0.0/0` is rejected by validation; `[]` is valid and means deny-all |
+| ALB ingress | `aws_security_group_rule.alb_https` only: TCP **443** from each `allowed_ingress_cidrs` entry, count = list length | No port 80 rule exists. A deployment with no `domain_name` (HTTP-only listener) is therefore **unreachable** — deny-by-default. Staging that must be reachable needs `domain_name` plus a certificate (§14.5). This is consistent with the module's comment "Public entry. Only 443 from the approved ranges", but it means an HTTP-only stack is useful only as an internal test |
+| Container image | `container_image` default `""` → ECR repository if `create_ecr_repository = true`, else `ghcr.io/divakar-v-cse/transitionproof-backend:latest` | Pin the immutable `sha-<40 hex>` tag or a digest from §14.2 in `staging.tfvars`; do not rely on `:latest` |
+| Secrets Manager | `<name>-app` secret (CMK), keys `DATABASE_URL` and `SECRET_KEY`; `<name>-db` secret (pieces) kept for operators | Injected through the container `secrets` block; no secret value in the task definition or tfvars |
+| IAM | Execution role: AWS-managed ECS policy + inline `task_execution_secrets` (`secretsmanager:GetSecretValue` on that one ARN, `kms:Decrypt` on the project key). Task role: S3 Get/Put/Delete/List on the bucket and objects, `kms:Decrypt`/`kms:GenerateDataKey` | No `secretsmanager` on the task role; no `*` resources |
+| KMS | One customer-managed key, rotation on, used by S3 (SSE-KMS with bucket key), RDS storage and the app secret | Deleting the key destroys access to all three |
+| RDS | PostgreSQL 16, `db.t4g.micro`, 20 GB gp3 (max 100), private subnets, not publicly accessible, encrypted with the CMK, 7-day backups, deletion protection on, final snapshot on delete, SG reachable only from the task SG on 5432 | `DATABASE_URL` carries `sslmode=require` (encrypts, does not pin the RDS CA) |
+| ALB / ECS | Internet-facing ALB in public subnets; HTTP:80 forwards or redirects to 443; HTTPS:443 with `ELBSecurityPolicy-TLS13-1-2-2021-06` when `domain_name` is set; target group checks `/api/v1/health`; two Fargate tasks (512 CPU / 1024 MiB) in private subnets, no public IP; deployment circuit breaker with rollback; JSON logs to CloudWatch (30 days) | Task needs NAT egress for GHCR/GHCR or ECR pull and CloudWatch |
+
+### 14.4 Estimated monthly cost in ap-south-1 (order of magnitude)
+
+These are **estimates from public list prices**, not a quote: I did not query the AWS Price
+List API in this phase, ap-south-1 rates differ from us-east-1 and change, and the figures
+exclude data-transfer beyond the included NAT allowance, LCU charges above baseline,
+taxes and any load. Confirm with the AWS Pricing Calculator before approving.
+
+| Item | Basis (default stack) | Est. USD / month |
+|---|---|---|
+| NAT gateway | 1 × hourly charge (~$0.045–0.062/h) plus ~$0.045–0.062/GB processed | 33–46 |
+| Application Load Balancer | hourly charge plus a small LCU allowance for staging traffic | 20–30 |
+| Public IPv4 address | 1 (ALB), ~$0.005/h | ~3.65 |
+| Fargate | 2 tasks × 0.5 vCPU × 1 GiB × 730 h (365 vCPU-h, 1,460 GiB-h) | 35–50 |
+| RDS db.t4g.micro | ~$0.016–0.018/h + 20 GB gp3 | 13–20 |
+| Secrets Manager | 2 secrets × $0.40 | ~0.80 |
+| KMS | 1 customer-managed key | ~1.00 |
+| CloudWatch | log ingestion, 3 alarms, metrics (free tier covers much of this at staging volume) | 2–5 |
+| S3 | evidence storage, requests, SSE-KMS calls (~small at staging volumes) | 1–3 |
+| ECR (only if enabled) | $0.10/GB-month for one backend image | <1 |
+| **Total** | | **≈ 110–170 USD/month (≈ ₹9,500–14,500)** |
+
+The expensive items are the NAT gateway, the ALB and the two Fargate tasks; `desired_count
+= 1` and `db_instance_class = "db.t4g.micro"` (already the minimum) are the only easy
+levers. `terraform destroy` removes the NAT gateway, ALB, Fargate tasks, RDS (keeping a
+final snapshot, deletion protection must be turned off first) and, if enabled, the Route 53
+zone; the S3 bucket, KMS key, Secrets Manager secrets and ECR repository also go unless
+retained. Do not create the stack until the monthly figure is acceptable.
+
+### 14.5 Manual steps before a staging deployment (human, with approval)
+
+Nothing below has been executed; each step assumes the previous succeeded.
+
+**0. Decide and record.** Approve the cost range above, the region, the hostname and the
+office/VPN CIDR. No deployment tool runs without this approval.
+
+**1. Publish the backend image** (§14.2): dispatch `publish_images = true` or push a `v*`
+tag; wait for green; note the `sha-<40 hex>` tag or digest. Make the GHCR package public,
+or use ECR.
+
+**2. Configure remote state** (once):
+
+```powershell
+aws sts get-caller-identity          # confirm you are in the intended account
+aws s3api create-bucket --bucket <state-bucket> --region ap-south-1 `
+  --create-bucket-configuration LocationConstraint=ap-south-1
+aws s3api put-bucket-versioning --bucket <state-bucket> --versioning-configuration Status=Enabled
+aws s3api put-bucket-encryption --bucket <state-bucket> --server-side-encryption-configuration '{"Rules":[{"ApplyServerSideEncryptionByDefault":{"SSEAlgorithm":"AES256"}}]}'
+aws dynamodb create-table --table-name <lock-table> `
+  --attribute-definitions AttributeName=LockID,AttributeType=S `
+  --key-schema AttributeName=LockID,KeyType=HASH --billing-mode PAY_PER_REQUEST
+Copy-Item terraform/backend.tf.example terraform/backend.tf   # then fill bucket/key/region/table
+cd terraform; terraform init -migrate-state
+```
+
+**3. Write `staging.tfvars`** from the example: `allowed_ingress_cidrs` (your egress range,
+never `0.0.0.0/0`), `container_image` pinned to the sha tag or digest, `domain_name` plus
+certificate/zone (required for reachability, §14.3), optional `create_ecr_repository`,
+`create_alarm_topic`, `alarm_email`. Keep `offline_plan = false`.
+
+**4. Plan and review.**
+
+```powershell
+terraform plan -var-file=staging.tfvars -out=staging.tfplan
+terraform show -json staging.tfplan > plan.json
+```
+
+Expected: roughly 50 adds without DNS and 56 with a new zone and certificate; zero
+destroys on a first apply. Read the plan for: unexpected replacements, IAM policy
+documents (no `*`), the task definition `secrets` block (two entries, no plaintext), the
+ALB ingress CIDRs, RDS `publicly_accessible = false`, `storage_encrypted = true`. If a
+value is not what you expect, stop and change the variable — never edit state.
+
+**5. Apply after explicit approval.**
+
+```powershell
+terraform apply staging.tfplan
+terraform output app_url
+```
+
+**6. Health checks and smoke tests.**
+
+```powershell
+aws ecs wait services-stable --cluster transitionproof-staging-cluster --services transitionproof-staging-service
+aws ecs describe-services --cluster transitionproof-staging-cluster --services transitionproof-staging-service --query 'services[0].{desired:desiredCount,running:runningCount,deployments:deployments[].rolloutState}'
+curl.exe -fsS https://<domain_name>/api/v1/health
+aws logs tail /ecs/transitionproof-staging --since 10m --format short
+```
+
+Then the same journey the Playwright suite covers: sign in or register, create a project,
+upload an evidence file, run a verification, download a PDF report. Check the task log for
+one JSON line per request and for `alembic upgrade head` having run at start.
+
+**7. Rollback** — §13.9: circuit breaker and previous task definition for the app; revert
+commit and plan/apply for infrastructure; Alembic downgrade for schema; RDS point-in-time
+restore or snapshot; S3 object versions; Secrets Manager version stages.
+
+### 14.6 AWS credentials and permissions needed for step 4–5
+
+Terraform authenticates with the standard provider chain (environment, shared profile, SSO
+or an assumed role). Prefer short-lived SSO/role credentials; never put keys in
+`staging.tfvars`, the repository or CI.
+
+The deploying principal needs, in the target account and region:
+
+| Service | Actions used |
+|---|---|
+| STS | `GetCallerIdentity` (always) |
+| EC2 / VPC | create/describe/delete VPC, subnets, internet gateway, NAT gateway, EIP, route tables, security groups and rules |
+| ELBv2 | create/describe/delete load balancer, target group, listeners |
+| ECS | create/update/describe/delete cluster, task definition, service, tags |
+| ECR (if enabled) | create/describe/delete repository, lifecycle policy |
+| RDS | create/describe/modify/delete DB instance, subnet group, parameter group |
+| Secrets Manager | create/describe/put secret value, tag, delete |
+| KMS | create key/alias, enable rotation, describe, tag |
+| S3 | create/configure bucket (the evidence bucket; the state bucket is created in step 2) |
+| IAM | create/delete roles, policies, attachments, pass role to ECS |
+| CloudWatch Logs / CloudWatch | log groups, metric alarms |
+| SNS (if enabled) | topic, subscription |
+| ACM / Route 53 (if DNS) | request/describe certificate, hosted zone and records |
+
+`AdministratorAccess` covers all of it but is broader than necessary; a scoped deployment
+role with the services above is preferred. CI itself needs **no** AWS credential in this
+design: the Terraform job uses `offline_plan = true` with placeholders.
+
+### 14.7 Verified and not verified in this phase
+
+Verified on this date: the two green CI runs and their six jobs (§14.1); workflow linting
+with actionlint 1.7.7 (exit 0) and YAML parsing to seven jobs with the stated permissions;
+`staging.tfvars.example` formatting and two offline plans (50 and 56 adds); all prior
+local results unchanged (444 backend, 81 frontend, 12 Playwright).
+
+Not verified, and required before staging is real: the `publish` job has never run (no
+GHCR package exists yet); no image has been pushed to any registry; Docker is not installed
+on the development machine; no `terraform apply` has run, so ECS secret resolution, RDS TLS,
+migrations on RDS, ALB health and the reachable HTTPS path are still plan-level; the
+ap-south-1 cost figures are estimates, not a quote.

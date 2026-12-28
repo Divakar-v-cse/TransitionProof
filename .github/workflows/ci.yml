@@ -9,17 +9,29 @@
 #   terraform   fmt, validate and an offline plan: a change that cannot plan never merges
 #   docker      both images build (no push)
 #
-# Every job is read-only (permissions: contents: read). Nothing here deploys, pushes an
-# image, or needs an AWS credential: the plan uses `offline_plan = true` and placeholder
-# environment variables that the provider never sends anywhere.
+# The six jobs above are read-only (permissions: contents: read) and run on every push and
+# pull request. They deploy nothing, push no image and need no AWS credential: the plan uses
+# `offline_plan = true` and placeholder environment variables that the provider never sends.
+#
+# A seventh, optional job - `publish` - builds the same two images and pushes them to GitHub
+# Container Registry. It is skipped on ordinary pushes and pull requests and runs only when
+# (a) the workflow is started by hand with `publish_images = true`, or (b) a tag matching
+# v* is pushed. It alone requests `packages: write` and it is the only job that logs in to a
+# registry. See docs/TRANSITIONPROOF-COMPLETE-GUIDE.md section 14 before using it.
 name: CI
 
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_images:
+        description: "Build and publish both images to GHCR (uses GITHUB_TOKEN with packages: write)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -248,3 +260,103 @@ jobs:
           context: ./frontend
           push: false
           tags: transitionproof-frontend:ci
+
+  # ---------------------------------------------------------------------------------------
+  # OPTIONAL IMAGE PUBLISHING (GitHub Container Registry)
+  # ---------------------------------------------------------------------------------------
+  # Runs only when explicitly asked: a manual dispatch with publish_images = true, or a
+  # v* tag push. On a normal push or pull request the job is skipped, so the six-job
+  # read-only pipeline above is unchanged.
+  #
+  # It waits for every gate (including docker, so a build failure stops the publish) and
+  # then builds each image once more with push: true. Two things differ from the read-only
+  # job and nothing else does:
+  #   * permissions: packages: write - the only permission in this workflow that can change
+  #     anything outside the checkout. The token is the automatic GITHUB_TOKEN, scoped to
+  #     this repository, and expires with the run; no PAT, no long-lived registry password.
+  #   * docker/login-action logs in to ghcr.io as github.actor with that token.
+  #
+  # Tags are immutable: `sha-<full 40-char commit SHA>` on every publish, plus the release
+  # tag name (e.g. v1.2.0) when the trigger is a tag push. Nothing publishes `:latest`, so a
+  # deployed reference can always be traced to one commit; pin container_image to the sha-
+  # tag. (The first publish creates the package as private; make it public in the package
+  # settings, or grant ECS pull access via ECR, before the task can pull it.)
+  publish:
+    name: Publish images to GHCR (manual or v* tag)
+    runs-on: ubuntu-latest
+    needs: [backend, frontend, e2e, security, terraform, docker]
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.publish_images == true) ||
+      startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      packages: write
+    env:
+      REGISTRY: ghcr.io
+    steps:
+      - uses: actions/checkout@v4
+      # GHCR image names must be lowercase; GitHub owner names may not be. Lowercase the
+      # owner once here rather than hoping every repository name is already lowercase.
+      - name: Lowercase image namespace
+        run: echo "IMAGE_NAMESPACE=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Image metadata (backend)
+        id: meta-backend
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/transitionproof-backend
+          tags: |
+            type=sha,format=long
+            type=ref,event=tag
+          labels: |
+            org.opencontainers.image.title=TransitionProof backend
+            org.opencontainers.image.description=FastAPI API, verification engine and PDF reports
+      - name: Build and publish backend image
+        id: build-backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: ${{ steps.meta-backend.outputs.tags }}
+          labels: ${{ steps.meta-backend.outputs.labels }}
+          cache-from: type=gha,scope=backend-publish
+          cache-to: type=gha,scope=backend-publish,mode=max
+      - name: Image metadata (frontend)
+        id: meta-frontend
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/transitionproof-frontend
+          tags: |
+            type=sha,format=long
+            type=ref,event=tag
+          labels: |
+            org.opencontainers.image.title=TransitionProof frontend
+            org.opencontainers.image.description=React SPA served by unprivileged nginx
+      - name: Build and publish frontend image
+        id: build-frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          push: true
+          tags: ${{ steps.meta-frontend.outputs.tags }}
+          labels: ${{ steps.meta-frontend.outputs.labels }}
+          cache-from: type=gha,scope=frontend-publish
+          cache-to: type=gha,scope=frontend-publish,mode=max
+      - name: Publish summary
+        run: |
+          {
+            echo "### Images published to GHCR"
+            echo ""
+            echo "| Image | Tags | Digest |"
+            echo "|---|---|---|"
+            echo "| backend | \`${{ steps.meta-backend.outputs.tags }}\` | \`${{ steps.build-backend.outputs.digest }}\` |"
+            echo "| frontend | \`${{ steps.meta-frontend.outputs.tags }}\` | \`${{ steps.build-frontend.outputs.digest }}\` |"
+            echo ""
+            echo "Pin \`container_image\` to the backend sha- tag or digest above."
+          } >> "$GITHUB_STEP_SUMMARY"
