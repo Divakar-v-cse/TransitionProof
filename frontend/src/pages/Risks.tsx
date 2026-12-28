@@ -81,7 +81,7 @@ export default function Risks() {
       </div>
 
       <div className="mb-3">
-        <select className="input sm:max-w-[12rem]" value={level} onChange={(event) => setLevel(event.target.value)}>
+        <select className="input sm:max-w-[12rem]" aria-label="Filter by risk level" value={level} onChange={(event) => setLevel(event.target.value)}>
           <option value="">All levels</option>
           <option value="critical">Critical</option>
           <option value="high">High</option>

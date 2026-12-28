@@ -43,8 +43,10 @@ export default function Projects() {
       />
 
       <div className="mb-4 flex flex-col gap-2 sm:flex-row">
-        <input className="input sm:max-w-xs" placeholder="Search this page..." value={search} onChange={(event) => setSearch(event.target.value)} />
-        <select className="input sm:max-w-[12rem]" value={status} onChange={(event) => { setOffset(0); setStatus(event.target.value); }}>
+        {/* aria-label because the placeholder disappears once typing starts, and a
+            <select> with no label is read out only as "combobox" by a screen reader. */}
+        <input className="input sm:max-w-xs" aria-label="Search projects" placeholder="Search this page..." value={search} onChange={(event) => setSearch(event.target.value)} />
+        <select className="input sm:max-w-[12rem]" aria-label="Filter by status" value={status} onChange={(event) => { setOffset(0); setStatus(event.target.value); }}>
           <option value="">All statuses</option>
           <option value="active">Active</option>
           <option value="in_progress">In progress</option>

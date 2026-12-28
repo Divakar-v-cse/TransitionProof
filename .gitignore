@@ -85,3 +85,9 @@ frontend/vitest-report.json
 frontend/coverage/
 frontend/.vitest/
 build/
+
+# Playwright (Phase C): run artifacts and the HTML report are generated, never committed.
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+frontend/.playwright/
