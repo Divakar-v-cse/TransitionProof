@@ -126,6 +126,44 @@ class Settings(BaseSettings):
     # Optional SSE-KMS key. Empty = the bucket's own default encryption applies.
     s3_kms_key_id: str | None = None
 
+    # --- Local AI assistant (optional, zero-cost) ---------------------
+    # The AI layer is advisory only. It talks to a local Ollama server when one is
+    # reachable and falls back to a deterministic rules engine otherwise, so the
+    # application stays fully functional without a model or any paid AI API.
+    #   AI_PROVIDER=auto    prefer Ollama, fall back to rules when unreachable
+    #   AI_PROVIDER=ollama  same, but the response says why the fallback happened
+    #   AI_PROVIDER=rules   never contact a model (fastest, fully deterministic)
+    ai_enabled: bool = True
+    ai_provider: str = "auto"
+    # Ollama's default local address. Nothing leaves the machine.
+    ai_ollama_url: str = "http://127.0.0.1:11434"
+    # Any model the local Ollama has pulled, e.g. llama3.2:3b, llama3.1:8b, qwen2.5:3b.
+    ai_model: str = "llama3.2:3b"
+    ai_timeout_seconds: float = 30.0
+    # How many knowledge chunks retrieval may hand to the model / answer builder.
+    ai_top_k: int = 6
+    # How many previous messages of a conversation are sent back for context.
+    ai_max_history_messages: int = 10
+    # Dimension of the deterministic local hashing embedding (no model download).
+    ai_embedding_dim: int = 384
+
+    @model_validator(mode="after")
+    def _normalise_database_url(self) -> Settings:
+        """Accept the URL forms free hosts hand out.
+
+        Render, Supabase and Heroku-style providers issue `postgresql://` (or the legacy
+        `postgres://`) URLs. SQLAlchemy maps those to psycopg2, which this project does not
+        install - it uses psycopg 3 (`postgresql+psycopg://`). Rewriting the scheme at
+        startup means a pasted provider URL just works instead of failing with
+        "ModuleNotFoundError: No module named 'psycopg2'" on the deployed service.
+        """
+        url = self.database_url.strip()
+        for prefix in ("postgres://", "postgresql://", "postgresql+psycopg2://"):
+            if url.startswith(prefix):
+                self.database_url = "postgresql+psycopg://" + url[len(prefix):]
+                break
+        return self
+
     # --- Fail fast on unsafe production settings ---------------------
     @model_validator(mode="after")
     def _reject_unsafe_production_secret(self) -> Settings:
@@ -162,6 +200,20 @@ class Settings(BaseSettings):
             )
         if backend == "s3" and not self.s3_bucket.strip():
             raise ValueError("STORAGE_BACKEND=s3 requires S3_BUCKET to be set.")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_ai_settings(self) -> Settings:
+        """Reject an unknown AI provider or an unusable embedding size at startup."""
+        provider = self.ai_provider.strip().lower()
+        if provider not in {"auto", "ollama", "rules"}:
+            raise ValueError(
+                f"AI_PROVIDER={self.ai_provider!r} is not supported. Use 'auto', 'ollama' or 'rules'."
+            )
+        if self.ai_embedding_dim < 16 or self.ai_embedding_dim > 4096:
+            raise ValueError("AI_EMBEDDING_DIM must be between 16 and 4096.")
+        if self.ai_top_k < 1 or self.ai_top_k > 20:
+            raise ValueError("AI_TOP_K must be between 1 and 20.")
         return self
 
     # --- Derived helpers --------------------------------------------

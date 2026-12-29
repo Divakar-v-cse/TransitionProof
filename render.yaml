@@ -1,0 +1,73 @@
+# Render Blueprint (free plan, single account) for TransitionProof.
+#
+# What it creates on https://dashboard.render.com -> New -> Blueprint -> this repository:
+#   1. transitionproof-db   - free PostgreSQL database
+#   2. transitionproof-api  - free Python web service running FastAPI + Alembic
+#   3. transitionproof-web  - free static site serving the built React frontend
+#
+# The two URLs below are the deterministic *.onrender.com names Render assigns to the
+# service names in this file. If one of the names is already taken, Render will ask you
+# to rename it - then update CORS_ORIGINS (API) and VITE_API_BASE (web) to the new URLs.
+#
+# Nothing here costs money: every resource uses Render's free plan. Free services sleep
+# after 15 minutes without traffic and cold-start in roughly a minute; the free database
+# has its own limits (see docs/FREE-TIER-DEPLOYMENT.md). Evidence uploads are stored on
+# the API service's ephemeral disk and are lost on redeploy/sleep - configure the S3/R2
+# storage variables for durable files.
+
+services:
+  - type: web
+    name: transitionproof-api
+    runtime: python
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    # Alembic owns the schema in production (AUTO_CREATE_TABLES=false); the migration
+    # runs on every deploy and is a no-op when already at head.
+    startCommand: python -m alembic upgrade head && python -m uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.5
+      - key: ENVIRONMENT
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: AUTO_CREATE_TABLES
+        value: "false"
+      - key: LOG_TO_FILE
+        value: "false"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: transitionproof-db
+          property: connectionString
+      - key: CORS_ORIGINS
+        value: '["https://transitionproof-web.onrender.com"]'
+      - key: STORAGE_BACKEND
+        value: local
+      - key: STORAGE_DIR
+        value: ./storage
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "10"
+
+  - type: web
+    name: transitionproof-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm ci && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_API_BASE
+        value: https://transitionproof-api.onrender.com/api/v1
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html
+
+databases:
+  - name: transitionproof-db
+    plan: free
+    databaseName: transitionproof
+    user: transitionproof

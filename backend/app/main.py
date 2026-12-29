@@ -33,6 +33,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.probes import router as probes_router
 from app.api.v1.router import api_router
@@ -198,6 +199,21 @@ def create_app() -> FastAPI:
 
     # 2. Request id + one log line per request.
     app.add_middleware(RequestContextMiddleware)
+
+    # 2b. CORS for a separately hosted frontend (Vercel, preview builds, any origin in
+    # CORS_ORIGINS). Without this the browser blocks cross-origin calls at the preflight
+    # OPTIONS request even though curl works - the classic "works locally with the Vite
+    # proxy, fails in production" deployment blocker. Credentials are not allowed: the
+    # API authenticates with a Bearer header, never a cookie.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Accept"],
+        expose_headers=["X-Request-ID"],
+        max_age=600,
+    )
 
     # 3. Unversioned infrastructure probes: GET / and GET /health
     app.include_router(probes_router)
