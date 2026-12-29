@@ -23,6 +23,16 @@ def test_admin_can_load_demo_scenarios(admin_client: TestClient) -> None:
     assert listing["total"] == 5
 
 
+def test_seeded_scenarios_are_committed(admin_client: TestClient, db_session) -> None:
+    """A later rollback must not remove them: the endpoint has to commit its work."""
+    response = admin_client.post("/api/v1/demo/seed")
+    assert response.status_code == 201
+    db_session.rollback()
+
+    listing = admin_client.get("/api/v1/projects", params={"limit": 100}).json()
+    assert listing["total"] == 5
+
+
 def test_viewer_cannot_load_demo_scenarios(viewer_client: TestClient) -> None:
     response = viewer_client.post("/api/v1/demo/seed")
     assert response.status_code == 403

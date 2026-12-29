@@ -53,19 +53,27 @@ def seed_demo_scenarios(db: Session, owner: User) -> dict:
     """(Re)create the five SIMULATED scenarios owned by `owner`. Idempotent."""
     seeder = _load_seeder()
     created: list[dict] = []
-    for name in SCENARIO_FUNCTIONS:
-        result = getattr(seeder, name)(db, owner)
-        project = result["project"]
-        pre = result.get("pre") or {}
-        post = result.get("post") or {}
-        created.append(
-            {
-                "project_id": project.id,
-                "project_name": project.project_name,
-                "pre_cutover_outcome": pre.get("outcome"),
-                "post_cutover_outcome": post.get("outcome"),
-            }
-        )
+    try:
+        for name in SCENARIO_FUNCTIONS:
+            result = getattr(seeder, name)(db, owner)
+            project = result["project"]
+            pre = result.get("pre") or {}
+            post = result.get("post") or {}
+            created.append(
+                {
+                    "project_id": project.id,
+                    "project_name": project.project_name,
+                    "pre_cutover_outcome": pre.get("outcome"),
+                    "post_cutover_outcome": post.get("outcome"),
+                }
+            )
+        # The scenarios only flush; the endpoint's session is rolled back at request end
+        # unless the work is committed here (found on the deployed instance: the response
+        # listed five projects that did not exist afterwards).
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     return {
         "created": created,
         "count": len(created),
