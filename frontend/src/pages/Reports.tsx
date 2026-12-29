@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, errorMessage, tokenStore, type Page } from "../lib/api";
+import { api, downloadFile, errorMessage, type Page } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { formatBytes, formatDateTime, humanise } from "../lib/format";
 import ProjectNav from "../components/ProjectNav";
@@ -40,17 +40,7 @@ export default function Reports() {
 
   const download = async (row: Row) => {
     try {
-      const response = await fetch(`/api/v1/reports/${row.id}/download`, {
-        headers: { Authorization: `Bearer ${tokenStore.get() ?? ""}` },
-      });
-      if (!response.ok) throw new Error(`Download failed with status ${response.status}`);
-      const blob = await response.blob();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = String(row.file_name ?? `report-${row.id}`);
-      anchor.click();
-      URL.revokeObjectURL(url);
+      await downloadFile(`/reports/${row.id}/download`, String(row.file_name ?? `report-${row.id}`));
     } catch (cause) {
       toast.push("error", errorMessage(cause));
     }

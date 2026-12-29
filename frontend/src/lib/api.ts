@@ -167,6 +167,43 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   return payload as T;
 }
 
+/**
+ * Authenticated file download through the configured API base.
+ *
+ * A plain <a href="/api/v1/..."> only works when the frontend and API share an origin (the
+ * Vite proxy). On a separately hosted frontend the relative path hits the static site and
+ * returns index.html - the download "succeeds" with the wrong bytes. Going through the same
+ * BASE + bearer header as every other call fixes that.
+ */
+export async function downloadFile(path: string, filename: string): Promise<void> {
+  const token = tokenStore.get();
+  let response: Response;
+  try {
+    response = await fetch(buildUrl(path), {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  } catch {
+    throw new ApiError(0, "network_error", "Cannot reach the API. Check that the backend is running.");
+  }
+  if (!response.ok) {
+    let message = `Download failed with status ${response.status}`;
+    try {
+      const payload = (await response.json()) as { error?: { message?: string } };
+      if (payload?.error?.message) message = payload.error.message;
+    } catch {
+      // non-JSON error body: keep the status message
+    }
+    throw new ApiError(response.status, `http_${response.status}`, message);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message;
   if (error instanceof Error) return error.message;

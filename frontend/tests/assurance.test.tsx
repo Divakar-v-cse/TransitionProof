@@ -199,3 +199,93 @@ describe("Incidents & alert correlation page", () => {
     await waitFor(() => expect(calls.some((call) => call.method === "PATCH" && call.url.endsWith("/incidents/1/status") && (call.body as Record<string, unknown>).status === "resolved")).toBe(true));
   });
 });
+
+describe("CSV import/export on the Infrastructure page", () => {
+  it("posts CSV text to the import endpoint and downloads the export through the API base", async () => {
+    Object.defineProperty(URL, "createObjectURL", { value: vi.fn(() => "blob:mock"), configurable: true });
+    Object.defineProperty(URL, "revokeObjectURL", { value: vi.fn(), configurable: true });
+    const { calls } = mockApi([
+      [/\/auth\/me$/, me],
+      [/\/infrastructure\/import$/, () => jsonResponse({ imported: 1, skipped_duplicates: 0, total_rows: 1 }, 201)],
+      [/\/infrastructure\/export$/, () => new Response("name,resource_type\nsim-srv-001,server\n", { status: 200, headers: { "Content-Type": "text/csv" } })],
+      [/\/dependency-intelligence$/, () => jsonResponse({ node_count: 0, edge_count: 0, critical_components: [], cycles: [], missing_dependencies: [] })],
+      [/\/dependencies(\?|$)/, () => jsonResponse(page([]))],
+      [/\/infrastructure(\?|$)/, () => jsonResponse(INFRA_PAGE)],
+    ]);
+
+    renderAt("/projects/1/infrastructure");
+    expect(await screen.findByText("sim-srv-001")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Import CSV" }));
+    const textarea = await screen.findByDisplayValue(/sim-new-srv-01/);
+    expect(textarea).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Import rows" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "POST" && call.url.endsWith("/infrastructure/import") && typeof (call.body as Record<string, unknown>).csv === "string")).toBe(true));
+
+    fireEvent.click(screen.getByRole("button", { name: "Export CSV" }));
+    await waitFor(() => expect(calls.some((call) => call.url.endsWith("/infrastructure/export"))).toBe(true));
+  });
+});
+
+describe("Recording metric samples and alerts from the UI", () => {
+  it("posts a metric sample from the Monitoring page", async () => {
+    const { calls } = mockApi([
+      [/\/auth\/me$/, me],
+      [/\/metrics$/, () => jsonResponse({ recorded: 1, series: 1 }, 201)],
+      [/\/security-assessment$/, () => jsonResponse({ error: { code: "not_found", message: "none" } }, 404)],
+      [/\/dr-simulations$/, () => jsonResponse({ total: 0, items: [] })],
+      [/\/predictions$/, () => jsonResponse({ predictions: [], series_analysed: 0, insufficient_data: 0, disclaimer: "Estimates." })],
+      [/\/infrastructure(\?|$)/, () => jsonResponse(INFRA_PAGE)],
+    ]);
+
+    renderAt("/projects/1/monitoring");
+    expect(await screen.findByRole("heading", { level: 1, name: "Predictive monitoring, DR & security" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Resource"), { target: { value: "10" } });
+    fireEvent.change(screen.getByLabelText("Value (%)"), { target: { value: "91.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Record metric sample" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "POST" && call.url.endsWith("/metrics"))).toBe(true));
+    const body = calls.find((call) => call.method === "POST" && call.url.endsWith("/metrics"))?.body as { samples: Array<Record<string, unknown>> };
+    expect(body.samples[0]).toMatchObject({ resource_id: 10, metric: "cpu_percent", value: 91.5, is_simulated: true });
+  });
+
+  it("posts an alert from the Incidents page", async () => {
+    const { calls } = mockApi([
+      [/\/auth\/me$/, me],
+      [/\/alerts(\?|$)/, (_url, init) => (init?.method === "POST" ? jsonResponse({ recorded: 1 }, 201) : jsonResponse(page([])))],
+      [/\/incidents(\?|$)/, () => jsonResponse(page([]))],
+      [/\/infrastructure(\?|$)/, () => jsonResponse(INFRA_PAGE)],
+    ]);
+
+    renderAt("/projects/1/incidents");
+    expect(await screen.findByRole("heading", { level: 1, name: "Incidents & alert correlation" })).toBeInTheDocument();
+    fireEvent.change(await screen.findByLabelText("Message"), { target: { value: "CPU above 90% on sim-srv-001" } });
+    fireEvent.click(screen.getByRole("button", { name: "Record alert" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "POST" && call.url.endsWith("/alerts"))).toBe(true));
+    const body = calls.find((call) => call.method === "POST" && call.url.endsWith("/alerts"))?.body as { alerts: Array<Record<string, unknown>> };
+    expect(body.alerts[0]).toMatchObject({ alert_type: "high_cpu", severity: "high", message: "CPU above 90% on sim-srv-001", is_simulated: true });
+  });
+});
+
+describe("Project access (members) panel", () => {
+  it("lists members and lets an admin add and remove one", async () => {
+    const project = { id: 1, project_name: "Demo project", status: "draft", owner_id: 1, owner_username: "owner", created_at: "2026-12-29T09:00:00Z", updated_at: "2026-12-29T09:00:00Z" };
+    const { calls } = mockApi([
+      [/\/auth\/me$/, me],
+      [/\/projects\/1\/members\/2$/, () => new Response(null, { status: 204 })],
+      [/\/projects\/1\/members$/, (_url, init) => (init?.method === "POST" ? jsonResponse({ user_id: 3, username: "viewer1", email: "viewer1@example.com", role: "viewer", added_at: "2026-12-29T10:00:00Z" }, 201) : jsonResponse({ items: [{ user_id: 1, username: "owner", email: "owner@example.com", role: "admin", added_at: "2026-12-29T09:00:00Z" }, { user_id: 2, username: "viewer1", email: "viewer1@example.com", role: "viewer", added_at: "2026-12-29T09:30:00Z" }], total: 2 }))],
+      [/\/users(\?|$)/, () => jsonResponse(page([{ id: 2, username: "viewer1", email: "viewer1@example.com", role: "viewer", is_active: true }, { id: 3, username: "viewer2", email: "viewer2@example.com", role: "viewer", is_active: true }]))],
+      [/\/projects\/1$/, () => jsonResponse(project)],
+    ]);
+
+    renderAt("/projects/1");
+    expect(await screen.findByText("Project access")).toBeInTheDocument();
+    expect(await screen.findByText("viewer1")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Grant access to"), { target: { value: "3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "POST" && call.url.endsWith("/projects/1/members") && (call.body as Record<string, unknown>).user_id === 3)).toBe(true));
+
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.url.endsWith("/projects/1/members/2"))).toBe(true));
+  });
+});

@@ -24,6 +24,7 @@ export default function Monitoring() {
   const [resources, setResources] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [metricForm, setMetricForm] = useState({ resource_id: "", metric: "cpu_percent", value: "", simulated: true });
   const [drForm, setDrForm] = useState({ name: "SIMULATED DR drill", failure_resource_id: "", rto_target: "60", rpo_target: "15", measured_rto: "45", measured_rpo: "10", steps: "Restore from verified backup | 30 | yes\nValidate application health | 15 | yes", notes: "SIMULATED drill - no system was touched" });
 
   const load = useCallback(async () => {
@@ -43,6 +44,18 @@ export default function Monitoring() {
   }, [id]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const addMetric = async () => {
+    setBusy(true);
+    try {
+      const sample: Row = { resource_id: Number(metricForm.resource_id), metric: metricForm.metric, value: Number(metricForm.value), is_simulated: metricForm.simulated };
+      await api<Row>(`/projects/${id}/metrics`, { method: "POST", body: { samples: [sample] } });
+      toast.push("success", "Metric sample recorded. Predictions need at least three samples per series.");
+      setMetricForm({ ...metricForm, value: "" });
+      await load();
+    } catch (cause) { toast.push("error", errorMessage(cause)); }
+    finally { setBusy(false); }
+  };
 
   const runSecurity = async () => {
     setBusy(true);
@@ -105,6 +118,15 @@ export default function Monitoring() {
             <h2 className="text-sm font-semibold text-ink">Predictive infrastructure monitoring</h2>
             <p className="text-xs text-slate-500">Least-squares trend + z-score anomalies against fixed thresholds (CPU 80%, memory/disk 85%, availability 99%). Estimates, not confirmed failures.</p>
           </div>
+          {canWrite ? (
+            <div className="flex flex-wrap items-end gap-2 border-b border-slate-100 px-4 py-3">
+              <label className="text-xs text-slate-600">Resource<select className="input mt-1 block" value={metricForm.resource_id} onChange={(event) => setMetricForm({ ...metricForm, resource_id: event.target.value })}><option value="">Select...</option>{resources.map((resource) => <option key={text(resource.id)} value={String(resource.id)}>{text(resource.name)} [{text(resource.side)}]</option>)}</select></label>
+              <label className="text-xs text-slate-600">Metric<select className="input mt-1 block" value={metricForm.metric} onChange={(event) => setMetricForm({ ...metricForm, metric: event.target.value })}>{["cpu_percent", "memory_percent", "disk_percent", "availability_percent"].map((metric) => <option key={metric} value={metric}>{metric}</option>)}</select></label>
+              <label className="text-xs text-slate-600">Value (%)<input className="input mt-1 block w-28" type="number" step="0.1" value={metricForm.value} onChange={(event) => setMetricForm({ ...metricForm, value: event.target.value })} /></label>
+              <label className="flex items-center gap-2 pb-2 text-sm text-slate-700"><input type="checkbox" checked={metricForm.simulated} onChange={(event) => setMetricForm({ ...metricForm, simulated: event.target.checked })} />SIMULATED</label>
+              <button type="button" className="btn-ghost" disabled={busy || !metricForm.resource_id || metricForm.value === ""} onClick={() => void addMetric()}>Record metric sample</button>
+            </div>
+          ) : null}
           {predictionsList.length === 0 ? <EmptyState title="No metric history yet" description="Ingest cpu_percent, memory_percent, disk_percent or availability_percent samples for resources to enable forecasting. The demo data does not include metrics - use the API (POST /projects/{id}/metrics) or the Monitoring docs." /> : (
             <Table headers={["Resource", "Metric", "Samples", "Current", "Threshold", "Trend / day", "Forecast to threshold", "Anomaly", "Risk", "Confidence", "Summary"]}>
               {predictionsList.map((row, index) => (

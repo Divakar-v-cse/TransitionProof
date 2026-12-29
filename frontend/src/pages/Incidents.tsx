@@ -19,6 +19,7 @@ export default function Incidents() {
   const [plan, setPlan] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [alertForm, setAlertForm] = useState({ resource_id: "", alert_type: "high_cpu", severity: "high", message: "", simulated: true });
 
   const load = useCallback(async () => {
     setError(null);
@@ -55,6 +56,20 @@ export default function Incidents() {
     if (resourceId === null || resourceId === undefined) return "-";
     const match = resources.find((resource) => String(resource.id) === String(resourceId));
     return match ? text(match.name) : `#${text(resourceId)}`;
+  };
+
+  const addAlert = async () => {
+    if (!alertForm.message.trim()) { toast.push("error", "Describe the alert message."); return; }
+    setBusy(true);
+    try {
+      const alert: Row = { alert_type: alertForm.alert_type, severity: alertForm.severity, message: alertForm.message.trim(), is_simulated: alertForm.simulated };
+      if (alertForm.resource_id) alert.resource_id = Number(alertForm.resource_id);
+      await api<Row>(`/projects/${id}/alerts`, { method: "POST", body: { alerts: [alert] } });
+      toast.push("success", "Alert recorded. Use Correlate alerts to group it into an incident.");
+      setAlertForm({ ...alertForm, message: "" });
+      await load();
+    } catch (cause) { toast.push("error", errorMessage(cause)); }
+    finally { setBusy(false); }
   };
 
   const correlate = async () => {
@@ -192,6 +207,16 @@ export default function Incidents() {
 
         <Card>
           <div className="border-b border-slate-200 px-4 py-3"><h2 className="text-sm font-semibold text-ink">Alert history (original alerts are never deleted)</h2></div>
+          {canWrite ? (
+            <div className="flex flex-wrap items-end gap-2 border-b border-slate-100 px-4 py-3">
+              <label className="text-xs text-slate-600">Resource<select className="input mt-1 block" value={alertForm.resource_id} onChange={(event) => setAlertForm({ ...alertForm, resource_id: event.target.value })}><option value="">Unassigned</option>{resources.map((resource) => <option key={text(resource.id)} value={String(resource.id)}>{text(resource.name)} [{text(resource.side)}]</option>)}</select></label>
+              <label className="text-xs text-slate-600">Type<select className="input mt-1 block" value={alertForm.alert_type} onChange={(event) => setAlertForm({ ...alertForm, alert_type: event.target.value })}>{["high_cpu", "memory_pressure", "disk_space", "service_down", "network_loss", "backup_failed", "latency"].map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
+              <label className="text-xs text-slate-600">Severity<select className="input mt-1 block" value={alertForm.severity} onChange={(event) => setAlertForm({ ...alertForm, severity: event.target.value })}>{["low", "medium", "high", "critical"].map((level) => <option key={level} value={level}>{level}</option>)}</select></label>
+              <label className="text-xs text-slate-600">Message<input className="input mt-1 block w-64" value={alertForm.message} onChange={(event) => setAlertForm({ ...alertForm, message: event.target.value })} /></label>
+              <label className="flex items-center gap-2 pb-2 text-sm text-slate-700"><input type="checkbox" checked={alertForm.simulated} onChange={(event) => setAlertForm({ ...alertForm, simulated: event.target.checked })} />SIMULATED</label>
+              <button type="button" className="btn-ghost" disabled={busy || !alertForm.message.trim()} onClick={() => void addAlert()}>Record alert</button>
+            </div>
+          ) : null}
           {alerts.length === 0 ? <EmptyState title="No alerts recorded" description="Alert records come from the monitoring integration (POST /projects/{id}/alerts)." /> : (
             <Table headers={["Occurred", "Type", "Severity", "Resource", "Message", "Source", "Incident", "Duplicate", "Simulated"]}>
               {alerts.map((alert) => (

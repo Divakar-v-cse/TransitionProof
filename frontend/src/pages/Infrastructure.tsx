@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, errorMessage, type Page } from "../lib/api";
+import { api, downloadFile, errorMessage, type Page } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { humanise } from "../lib/format";
 import { arr, listText, num, obj, text, type Row } from "../lib/assurance";
@@ -21,6 +21,8 @@ export default function Infrastructure() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [csvText, setCsvText] = useState("name,resource_type,environment,side,os_name,cpu_cores,ram_gb,storage_gb\nsim-new-srv-01,server,production,source,Ubuntu 22.04,4,16,100");
   const [form, setForm] = useState({ name: "", resource_type: "server", side: "source", environment: "production", os_name: "", cpu_cores: "", ram_gb: "", storage_gb: "" });
   const [depForm, setDepForm] = useState({ source_id: "", target_id: "", dependency_type: "network" });
   const [impactId, setImpactId] = useState("");
@@ -41,6 +43,23 @@ export default function Infrastructure() {
   }, [id]);
 
   useEffect(() => { void load(); }, [load]);
+
+  const importCsv = async () => {
+    setBusy(true);
+    try {
+      const result = await api<Row>(`/projects/${id}/infrastructure/import`, { method: "POST", body: { csv: csvText } });
+      toast.push("success", `Imported ${text(result.imported)} resource(s); ${text(result.skipped_duplicates)} duplicate row(s) skipped.`);
+      setShowImport(false);
+      await load();
+    } catch (cause) { toast.push("error", errorMessage(cause)); }
+    finally { setBusy(false); }
+  };
+
+  const exportCsv = async () => {
+    try {
+      await downloadFile(`/projects/${id}/infrastructure/export`, `transitionproof-inventory-${id}.csv`);
+    } catch (cause) { toast.push("error", errorMessage(cause)); }
+  };
 
   const addResource = async () => {
     setBusy(true);
@@ -114,7 +133,13 @@ export default function Infrastructure() {
       <PageHeader
         title="Infrastructure & dependencies"
         subtitle="The migration inventory (source and target resources), the dependency graph and failure-impact simulations."
-        actions={canWrite ? <button type="button" className="btn-primary" onClick={() => setShowAdd((value) => !value)}>{showAdd ? "Cancel" : "Add resource"}</button> : undefined}
+        actions={
+          <>
+            <button type="button" className="btn-ghost" onClick={() => void exportCsv()}>Export CSV</button>
+            {canWrite ? <button type="button" className="btn-ghost" onClick={() => setShowImport((value) => !value)}>{showImport ? "Cancel import" : "Import CSV"}</button> : null}
+            {canWrite ? <button type="button" className="btn-primary" onClick={() => setShowAdd((value) => !value)}>{showAdd ? "Cancel" : "Add resource"}</button> : null}
+          </>
+        }
       />
       <ProjectNav />
 
@@ -141,6 +166,15 @@ export default function Infrastructure() {
                 <label className="text-xs text-slate-600">Storage (GB)<input className="input mt-1 w-full" type="number" min={0} value={form.storage_gb} onChange={(e) => setForm({ ...form, storage_gb: e.target.value })} /></label>
               </div>
               <div className="mt-3"><button type="button" className="btn-primary" disabled={busy || !form.name.trim()} onClick={() => void addResource()}>Save resource</button></div>
+            </Card>
+          ) : null}
+
+          {showImport && canWrite ? (
+            <Card className="p-5">
+              <h2 className="mb-1 text-sm font-semibold text-ink">Import inventory from CSV</h2>
+              <p className="mb-3 text-xs text-slate-500">Header row required: name, resource_type, environment, side, os_name, cpu_cores, ram_gb, storage_gb, ip_address, location, encryption_at_rest, network_verified, health_status, notes. Duplicate (side, name) rows are skipped, never overwritten.</p>
+              <textarea className="input w-full font-mono text-xs" rows={5} value={csvText} onChange={(event) => setCsvText(event.target.value)} />
+              <div className="mt-3"><button type="button" className="btn-primary" disabled={busy || !csvText.trim()} onClick={() => void importCsv()}>Import rows</button></div>
             </Card>
           ) : null}
 
