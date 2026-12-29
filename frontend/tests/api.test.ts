@@ -122,6 +122,67 @@ describe("api", () => {
     expect(error.code).toBe("validation_error");
   });
 
+  it("reads the backend error envelope and shows the first field validation message", async () => {
+    mockApi([
+      [
+        /\/auth\/register$/,
+        () =>
+          jsonResponse(
+            {
+              error: {
+                code: "validation_error",
+                message: "Request validation failed.",
+                details: [
+                  {
+                    field: "body.password",
+                    message: "String should have at least 10 characters",
+                    type: "string_too_short",
+                  },
+                ],
+                request_id: "abc123",
+                timestamp: "2026-12-29T09:35:49Z",
+              },
+            },
+            422,
+          ),
+      ],
+    ]);
+
+    const error = (await api("/auth/register", { method: "POST", body: {} }).catch(
+      (cause) => cause,
+    )) as ApiError;
+
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error.message).toBe("password: String should have at least 10 characters");
+    expect(error.code).toBe("validation_error");
+    expect(error.details).toEqual([
+      {
+        field: "body.password",
+        message: "String should have at least 10 characters",
+        type: "string_too_short",
+      },
+    ]);
+  });
+
+  it("uses the envelope message when there are no per-field details", async () => {
+    mockApi([
+      [
+        /\/auth\/register$/,
+        () =>
+          jsonResponse(
+            { error: { code: "email_taken", message: "That email is already registered." } },
+            409,
+          ),
+      ],
+    ]);
+
+    await expect(api("/auth/register", { method: "POST", body: {} })).rejects.toMatchObject({
+      status: 409,
+      code: "email_taken",
+      message: "That email is already registered.",
+    });
+  });
+
   it("reports a dead backend as a network error rather than a crash", async () => {
     vi.stubGlobal(
       "fetch",

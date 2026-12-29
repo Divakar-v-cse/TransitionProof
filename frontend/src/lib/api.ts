@@ -125,17 +125,38 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
 
   if (!response.ok) {
     const record = (payload ?? {}) as Record<string, unknown>;
+    // The backend's canonical error envelope is {"error": {code, message, details,
+    // request_id, timestamp}}. Reading only FastAPI's {"detail": ...} shape made every
+    // 4xx surface as the generic "Request failed." - which is exactly what a short
+    // password looked like on the deployed site.
+    const envelope = record.error;
     const detail = record.detail;
-    let message = typeof detail === "string" ? detail : "Request failed.";
+    let message = "Request failed.";
     let code = typeof record.code === "string" ? record.code : `http_${response.status}`;
     let details: unknown = detail ?? null;
-    if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+
+    if (envelope && typeof envelope === "object" && !Array.isArray(envelope)) {
+      const err = envelope as Record<string, unknown>;
+      if (typeof err.message === "string" && err.message.trim()) message = err.message;
+      if (typeof err.code === "string") code = err.code;
+      details = err.details ?? null;
+      // A validation error carries one entry per bad field. The first message says
+      // what to fix, so show it with its field name instead of the generic sentence.
+      if (Array.isArray(err.details) && err.details.length > 0) {
+        const first = err.details[0] as Record<string, unknown>;
+        if (typeof first.message === "string") {
+          const field = typeof first.field === "string" ? first.field.split(".").pop() ?? "" : "";
+          message = field ? `${field}: ${first.message}` : first.message;
+        }
+      }
+    } else if (typeof detail === "string") {
+      message = detail;
+    } else if (detail && typeof detail === "object" && !Array.isArray(detail)) {
       const obj = detail as Record<string, unknown>;
       if (typeof obj.message === "string") message = obj.message;
       if (typeof obj.code === "string") code = obj.code;
       details = obj;
-    }
-    if (Array.isArray(detail) && detail.length > 0) {
+    } else if (Array.isArray(detail) && detail.length > 0) {
       const first = detail[0] as Record<string, unknown>;
       if (typeof first.msg === "string") message = first.msg;
       code = "validation_error";
