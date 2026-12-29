@@ -49,6 +49,69 @@ Full detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
 
 ---
 
+## Enterprise Migration Assurance & Cutover Intelligence (Modules A–J)
+
+Enterprises moving from on-premises infrastructure to hybrid cloud fail cutovers for
+repeatable reasons: configuration drift between source and target, missing backups,
+unsupported operating systems, missing dependency edges, incomplete evidence, capacity
+shortfalls, unencrypted resources, unverified connectivity, no rollback plan, and data
+integrity that was never checked. TransitionProof now turns each of those into an explicit,
+explainable check.
+
+| Module | What it does | Where |
+|---|---|---|
+| A. Infrastructure inventory | Servers, VMs, applications, databases, storage, network, cloud environments, OS, CPU/RAM/storage, environment class; CRUD + CSV import/export | `app/api/v1/migration.py`, `app/models/migration.py`, `app/migration/inventory.py` |
+| B. Dependency mapping | Edges `source → depends on → target`; cycle detection, missing dependency detection, upstream/downstream, high-impact ranking, failure impact per resource | `app/migration/graph.py` |
+| C. Migration risk intelligence | 10 deterministic rules → score 0–100, severity, explanation, remediation, evidence | `app/migration/risk_rules.py`, `docs/RISK_ENGINE.md` |
+| D. Pre-cutover validation | 10 checks → `go` / `go_with_conditions` / `no_go`; any failed check or critical risk blocks GO | `app/migration/validation.py` |
+| E. Post-cutover validation | 8 checks comparing source and target → `passed`, `passed_with_warnings`, `failed`, `unverified` (unverified never becomes passed) | `app/migration/validation.py` |
+| F. Backup & data integrity | Backup records, SHA-256 verification, restore-test records, alerts (missing / failed / unverified / untested / stale) | `app/migration/backups.py` |
+| G. Rollback readiness | Six-item checklist → `ready` / `not_ready`; never executes a rollback | `app/migration/rollback.py` |
+| H. Evidence & audit | Reuses existing evidence pipeline (SHA-256, duplicate protection, opaque storage keys); every new write is audited | existing `services/evidence.py`, `services/audit.py` |
+| I. Migration operations dashboard | Projects, ready/at-risk, critical risks, passed/failed checks, backup verification, rollback readiness, recent incidents and audit | `GET /api/v1/migration-ops/dashboard` |
+| J. Executive reporting | Overview, inventory, risk, pre/post cutover, backups, rollback, evidence, outstanding risks, next steps — JSON, CSV, PDF | `GET /api/v1/projects/{id}/executive-report` |
+
+```
+                 ┌───────────────────── FastAPI /api/v1 ──────────────────────┐
+ inventory ─────►│ infrastructure  dependencies  migration-risk               │──► rules engines (no ML)
+ (CSV/API)       │ pre-cutover-validation  post-cutover-validation            │    graph · risk_rules · validation
+                 │ backups (+verify/restore-test)  rollback-assessments      │    rollback · backups
+                 │ migration-ops/dashboard   executive-report (pdf/csv/json)  │
+                 └───────────────────────────────┬────────────────────────────┘
+                                                 ▼
+                    infra_resources · infra_dependencies · migration_backups
+                    cutover_validations · rollback_assessments   (Alembic b7e3f1c9a2d4)
+```
+
+**Demonstration.** `backend/scripts/seed_migration_demo.py` seeds five **SIMULATED**
+scenarios — an enterprise migrating 100 servers from an on-premises datacenter to hybrid
+cloud, plus blocked-missing-backup, configuration-drift, missing-dependency and
+post-cutover-data-integrity-failure cases. All records carry `is_simulated=true` and the
+project names are prefixed `[SIMULATED]`. Verified outcomes on a scratch database: scenario
+1 `go` → `passed` (10/10 checks), scenario 2 `no_go`, scenario 3 `no_go`, scenario 4
+`no_go`, scenario 5 `go` → `failed`.
+
+**Documentation.** [SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) ·
+[MIGRATION_WORKFLOW.md](docs/MIGRATION_WORKFLOW.md) · [RISK_ENGINE.md](docs/RISK_ENGINE.md) ·
+[SECURITY.md](docs/SECURITY.md) · [API_DOCUMENTATION.md](docs/API_DOCUMENTATION.md) ·
+[DEMO_GUIDE.md](docs/DEMO_GUIDE.md) · [TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
+
+**Run it locally.**
+
+```bash
+cd backend
+pip install -r requirements-dev.txt -r requirements-s3.txt
+python -m alembic upgrade head
+python scripts/seed_migration_demo.py --reset
+uvicorn app.main:app --reload --port 8000        # Swagger: http://localhost:8000/docs
+pytest tests/test_migration_assurance.py -q      # 13 tests: inventory, graph, risk, validations, backups, rollback, dashboard, report
+```
+
+**Known limitations.** The new modules are API-first: the existing React UI was not extended
+with pages for them. Risk and validation are fixed rule tables (no AI/ML). Records describe
+infrastructure; the platform does not connect to or change real servers. See the
+implementation report for the full not-completed list.
+
 ## Infrastructure Operations portfolio
 
 Alongside the application there is a hands-on operations track aimed at an Infrastructure
