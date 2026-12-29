@@ -10,7 +10,7 @@ upload the evidence produced during that migration, run automated verification
 checks against it, detect configuration drift, surface risks, and produce an
 audit-ready readiness assessment.
 
-**Status: all phases complete.** FastAPI backend and React/TypeScript frontend, 445 backend
+**Status: all phases complete.** FastAPI backend and React/TypeScript frontend, 468 backend
 tests (24 of them against real PostgreSQL), 81 frontend unit tests, 12 Playwright tests, a
 Terraform AWS reference configuration (validated by plan, never applied), a GitHub Actions
 pipeline with read-only backend / frontend / e2e / security / labs / terraform / docker jobs
@@ -111,6 +111,29 @@ pytest tests/test_migration_assurance.py -q      # 13 tests: inventory, graph, r
 with pages for them. Risk and validation are fixed rule tables (no AI/ML). Records describe
 infrastructure; the platform does not connect to or change real servers. See the
 implementation report for the full not-completed list.
+
+### Advanced assurance capabilities (Phase K)
+
+Eight further capabilities sit on the same project data, all deterministic and explainable:
+**dependency intelligence** (critical components, single points of failure, failure-impact
+simulation), **predictive failure detection** (least-squares trend, z-score anomaly, fixed
+thresholds — labelled as estimates, never confirmed failures), **alert correlation** (groups
+related alerts into incidents across the dependency graph, flags duplicates, ranks priority,
+keeps the original alert history), **DR simulator** (RTO/RPO evaluation, recovery-test
+evidence, `executed_actions: []`), **security assessment** (findings mapped to generic
+control categories, explicitly not a certification), **cost optimisation** (configurable
+sample pricing, over-provisioning recommendations, no resources changed), **troubleshooting
+assistant** (safe read-only commands plus modifying steps that require recorded human
+approval and are never executed), and the **migration confidence score** (six weighted
+categories from the pre-cutover checks; unverified counts as zero; failed critical checks
+block GO).
+
+API: `/api/v1/projects/{id}/dependency-intelligence`, `/metrics` + `/predictions`, `/alerts`
++ `/alerts/correlate` + `/incidents`, `/dr-simulations`, `/security-assessment`,
+`/cost-analysis`, `/incidents/{id}/troubleshooting`, `/migration-confidence`.
+Details and formulas: [docs/ADVANCED_CAPABILITIES.md](docs/ADVANCED_CAPABILITIES.md).
+Schema: Alembic `c9d4e2f6a8b1` (`resource_metrics`, `alerts`, `incidents`, `dr_test_runs`,
+`security_assessments`). Tests: `backend/tests/test_advanced_assurance.py` (10 tests).
 
 ## Infrastructure Operations portfolio
 

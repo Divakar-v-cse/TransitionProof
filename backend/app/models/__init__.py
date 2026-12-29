@@ -12,6 +12,13 @@ KANNADA: ಯಾವ model ಅನ್ನು ಇಲ್ಲಿ import ಮಾಡಿಲ�
 ಎಂದು ಭಾವಿಸಿ ಅಳಿಸುವ migration ಬರೆಯಬಹುದು.
 """
 
+from app.models.advanced import (
+    Alert,
+    DrTestRun,
+    Incident,
+    ResourceMetric,
+    SecurityAssessment,
+)
 from app.models.audit import AuditLog, Report
 from app.models.configuration import ConfigurationSnapshot, DriftRecord
 from app.models.evidence import Evidence
@@ -31,11 +38,14 @@ from app.models.user import User
 from app.models.verification import Verification, VerificationEvent
 
 __all__ = [
+    "Alert",
     "AuditLog",
     "ConfigurationSnapshot",
     "CutoverValidation",
+    "DrTestRun",
     "DriftRecord",
     "Evidence",
+    "Incident",
     "InfraDependency",
     "InfraResource",
     "MigrationBackup",
@@ -44,9 +54,11 @@ __all__ = [
     "ReadinessAssessment",
     "RemediationTask",
     "Report",
+    "ResourceMetric",
     "RevokedToken",
     "Risk",
     "RollbackAssessment",
+    "SecurityAssessment",
     "User",
     "Verification",
     "VerificationEvent",

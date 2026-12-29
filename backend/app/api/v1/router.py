@@ -13,6 +13,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.v1 import (
+    advanced,
     auth,
     configurations,
     evidence,
@@ -39,3 +40,4 @@ api_router.include_router(risks.router)
 api_router.include_router(readiness.router)
 api_router.include_router(reports.router)
 api_router.include_router(migration.router)
+api_router.include_router(advanced.router)
