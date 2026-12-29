@@ -18,6 +18,12 @@ import Remediation from "./pages/Remediation";
 import Readiness from "./pages/Readiness";
 import Audit from "./pages/Audit";
 import Reports from "./pages/Reports";
+import Infrastructure from "./pages/Infrastructure";
+import MigrationRisk from "./pages/MigrationRisk";
+import Cutover from "./pages/Cutover";
+import Backups from "./pages/Backups";
+import Monitoring from "./pages/Monitoring";
+import Incidents from "./pages/Incidents";
 import Profile from "./pages/Profile";
 import Users from "./pages/Users";
 import NotFound from "./pages/NotFound";
@@ -51,6 +57,12 @@ export default function App() {
         <Route path="/projects/:id/risks" element={<Protected><Risks /></Protected>} />
         <Route path="/projects/:id/remediation" element={<Protected><Remediation /></Protected>} />
         <Route path="/projects/:id/readiness" element={<Protected><Readiness /></Protected>} />
+        <Route path="/projects/:id/infrastructure" element={<Protected><Infrastructure /></Protected>} />
+        <Route path="/projects/:id/migration-risk" element={<Protected><MigrationRisk /></Protected>} />
+        <Route path="/projects/:id/cutover" element={<Protected><Cutover /></Protected>} />
+        <Route path="/projects/:id/backups" element={<Protected><Backups /></Protected>} />
+        <Route path="/projects/:id/monitoring" element={<Protected><Monitoring /></Protected>} />
+        <Route path="/projects/:id/incidents" element={<Protected><Incidents /></Protected>} />
         <Route path="/projects/:id/audit" element={<Protected><Audit /></Protected>} />
         <Route path="/projects/:id/reports" element={<Protected><Reports /></Protected>} />
         <Route path="/profile" element={<Protected><Profile /></Protected>} />

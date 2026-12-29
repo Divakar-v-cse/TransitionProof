@@ -9,6 +9,12 @@ const TABS = [
   { to: "risks", label: "Risks" },
   { to: "remediation", label: "Remediation" },
   { to: "readiness", label: "Readiness" },
+  { to: "infrastructure", label: "Infrastructure" },
+  { to: "migration-risk", label: "Migration risk" },
+  { to: "cutover", label: "Cutover & rollback" },
+  { to: "backups", label: "Backups" },
+  { to: "monitoring", label: "Monitoring & DR" },
+  { to: "incidents", label: "Incidents" },
   { to: "audit", label: "Audit" },
   { to: "reports", label: "Reports" },
 ];

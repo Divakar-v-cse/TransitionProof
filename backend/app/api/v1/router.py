@@ -16,6 +16,7 @@ from app.api.v1 import (
     advanced,
     auth,
     configurations,
+    demo,
     evidence,
     migration,
     projects,
@@ -41,3 +42,4 @@ api_router.include_router(readiness.router)
 api_router.include_router(reports.router)
 api_router.include_router(migration.router)
 api_router.include_router(advanced.router)
+api_router.include_router(demo.router)
